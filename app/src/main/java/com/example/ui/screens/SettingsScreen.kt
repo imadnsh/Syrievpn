@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Terminal
@@ -44,11 +45,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.DnsProvider
+import com.example.data.LoadBalanceMode
+import com.example.data.PoolHealth
 import com.example.data.ProtocolMode
+import com.example.data.TunnelStatus
 import com.example.ui.DashboardUiState
 import com.example.ui.components.Formatters
 import com.example.ui.theme.ElectricSky
 import com.example.ui.theme.PulseCyan
+import com.example.ui.theme.SignalAmber
+import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.SignalRed
 import kotlin.math.roundToInt
 
@@ -66,11 +72,16 @@ fun SettingsScreen(
     onSelectDns: (DnsProvider) -> Unit,
     onWorkerPoolChange: (Int) -> Unit,
     onTunnelPoolChange: (Int) -> Unit,
+    onSelectLoadBalanceMode: (LoadBalanceMode) -> Unit = {},
+    onToggleLoadBalanceFailover: (Boolean) -> Unit = {},
     onSelectMtu: (Int) -> Unit,
     onToggleDnsCache: (Boolean) -> Unit,
     onToggleCleanOnly: (Boolean) -> Unit,
     onToggleHttpAssist: (Boolean) -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
+    onToggleFullProtection: (Boolean) -> Unit = {},
+    onToggleStealthAdBlocker: (Boolean) -> Unit = {},
+    onToggleSimShield: (Boolean) -> Unit = {},
     onApplySmartAuto: () -> Unit = {},
     onPinWidget: () -> Boolean,
     onClearLogs: () -> Unit,
@@ -151,7 +162,16 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            com.example.ui.components.PrivacyShieldCard(
+                state = state,
+                onToggleFullProtection = onToggleFullProtection,
+                onToggleStealthAdBlocker = onToggleStealthAdBlocker,
+                onToggleSimShield = onToggleSimShield,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Home Screen Widget Quick-Add Card
             Surface(
@@ -317,24 +337,132 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Turbo Speed & Filtering Card
-            SectionHeader(icon = Icons.Rounded.Security, title = "Turbo Speed & Filtering")
+            // Multi-Connection Load Balancer Card
+            SectionHeader(icon = Icons.Rounded.Hub, title = "Multi-Connection Load Balancer")
             Spacer(modifier = Modifier.height(8.dp))
+            val m = state.metrics
+            val healthColor = when (m.poolHealth) {
+                PoolHealth.HEALTHY -> SignalEmerald
+                PoolHealth.DEGRADED -> SignalAmber
+                PoolHealth.WARMING -> ElectricSky
+                PoolHealth.SINGLE -> PulseCyan
+                PoolHealth.OFFLINE -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.dp, if (m.status == TunnelStatus.CONNECTED) healthColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    // Multipath Tunnel Pool Size
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Multipath Tunnel Pool",
+                            text = "Tunnel Pool Strategy",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = healthColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, healthColor.copy(alpha = 0.4f)),
+                        ) {
+                            Text(
+                                text = if (m.status == TunnelStatus.CONNECTED) {
+                                    "${m.poolHealth.label} • ${m.activeTunnelCount}/${m.targetTunnelCount}"
+                                } else {
+                                    "${s.tunnelPoolSize}x configured"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = healthColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LoadBalanceMode.entries.forEach { mode ->
+                            val selected = s.loadBalanceMode == mode
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .clickable { onSelectLoadBalanceMode(mode) }
+                                    .testTag("lb_mode_${mode.name.lowercase()}"),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) PulseCyan else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = mode.badge,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) PulseCyan else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = mode.displayName.substringBefore(" "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = s.loadBalanceMode.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PulseCyan,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Live Pool Telemetry Strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PoolStatChip(
+                            label = "Tunnels",
+                            value = "${m.activeTunnelCount}/${if (m.status == TunnelStatus.CONNECTED) m.targetTunnelCount else s.tunnelPoolSize}",
+                            modifier = Modifier.weight(1f),
+                        )
+                        PoolStatChip(
+                            label = "TCP Flows",
+                            value = "${m.activeTcpFlows} (pk ${m.peakTcpFlows})",
+                            modifier = Modifier.weight(1f),
+                        )
+                        PoolStatChip(
+                            label = "Retries",
+                            value = "${m.retriedTcpFlows} / FO ${m.failoverCount}",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Fine-tune Tunnel Pool Slider (1..8)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Parallel Tunnel Count",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -347,21 +475,44 @@ fun SettingsScreen(
                     Slider(
                         value = s.tunnelPoolSize.toFloat(),
                         onValueChange = { onTunnelPoolChange(it.roundToInt()) },
-                        valueRange = 1f..4f,
-                        steps = 2,
+                        valueRange = 1f..8f,
+                        steps = 6,
                         colors = SliderDefaults.colors(
                             thumbColor = PulseCyan,
                             activeTrackColor = PulseCyan,
                         ),
                         modifier = Modifier.testTag("tunnel_pool_slider"),
                     )
-                    Text(
-                        text = "Multiplexes downloads & uploads across parallel encrypted tunnels (from psiphon-tunnel-core).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                    SettingToggleRow(
+                        title = "Auto-Retry & Pool Failover",
+                        subtitle = "Retries stalled streams across healthy tunnels and rotates pool on repeated failures",
+                        checked = s.loadBalanceFailover,
+                        onCheckedChange = onToggleLoadBalanceFailover,
+                        testTag = "toggle_lb_failover",
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Distributes concurrent connections across multiple servers to reduce per-flow throttling and recover from drops. Cannot exceed your physical ISP line speed.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Turbo Speed & Filtering Card
+            SectionHeader(icon = Icons.Rounded.Security, title = "Turbo Speed & Filtering")
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
 
                     // Adaptive MTU selector
                     Text(
@@ -633,5 +784,37 @@ private fun SettingToggleRow(
             ),
             modifier = Modifier.testTag(testTag),
         )
+    }
+}
+
+@Composable
+private fun PoolStatChip(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
     }
 }

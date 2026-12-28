@@ -44,7 +44,13 @@ class TunToSocksBridge(
     private val mtu: Int = 1360,
     private val enableDnsCache: Boolean = true,
     private val gameUdpDirectRelay: Boolean = true,
+    private val stealthAdBlockerEnabled: Boolean = false,
+    private val simShieldEnabled: Boolean = false,
+    private val maxConnectRetries: Int = 1,
     private val protectUdpSocket: ((DatagramSocket) -> Boolean)? = null,
+    private val onTcpFlowRetry: (() -> Unit)? = null,
+    private val onTcpFlowSuccess: (() -> Unit)? = null,
+    private val onTcpFlowFailure: (() -> Unit)? = null,
 ) {
     private val running = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -180,6 +186,7 @@ class TunToSocksBridge(
         udpSessions.values.forEach { it.close() }
         udpSessions.clear()
         TunnelStateHolder.updateActiveUdpFlows(0)
+        TunnelStateHolder.updateActiveTcpFlows(0)
         dnsCache.clear()
         payloadBufferPool.clear()
         scope.cancel()
@@ -209,9 +216,34 @@ class TunToSocksBridge(
         val payloadLen = (udpLen - 8).coerceAtLeast(0).coerceAtMost(totalLen - payloadOffset)
         if (payloadLen <= 0) return
 
-        // DNS over UDP -> check instant LRU cache first, else upgrade to TCP DNS-over-SOCKS5
+        // DNS over UDP -> check stealth ad/carrier filters first, then LRU cache, else TCP DNS-over-SOCKS5
         if (dstPort == 53 && socksPort > 0) {
             val query = packet.copyOfRange(payloadOffset, payloadOffset + payloadLen)
+            if (stealthAdBlockerEnabled || simShieldEnabled) {
+                val domain = StealthAdBlocker.extractQueryDomain(query)
+                if (domain != null) {
+                    val carrierBlocked = simShieldEnabled && StealthAdBlocker.shouldBlockCarrierLeakDomain(domain)
+                    val adBlocked = !carrierBlocked && stealthAdBlockerEnabled && StealthAdBlocker.shouldBlockAdDomain(domain)
+                    if (carrierBlocked || adBlocked) {
+                        val synthetic = StealthAdBlocker.buildBlockedDnsResponse(query)
+                        if (synthetic != null) {
+                            if (carrierBlocked) {
+                                TunnelStateHolder.recordCarrierLeakBlocked(domain)
+                            } else {
+                                TunnelStateHolder.recordAdBlocked(domain)
+                            }
+                            writeUdpPacket(
+                                srcIp = dstIp,
+                                srcPort = dstPort,
+                                dstIp = srcIp,
+                                dstPort = srcPort,
+                                payload = synthetic,
+                            )
+                            return
+                        }
+                    }
+                }
+            }
             if (enableDnsCache) {
                 val cached = dnsCache.get(query)
                 if (cached != null) {
@@ -416,6 +448,7 @@ class TunToSocksBridge(
             }
             val session = TcpSession(key, clientIsn = seq)
             tcpSessions[key] = session
+            TunnelStateHolder.updateActiveTcpFlows(tcpSessions.size)
             session.startConnect()
             return
         }
@@ -490,6 +523,30 @@ class TunToSocksBridge(
         return socket
     }
 
+    /**
+     * Retries transient SOCKS5 upstream failures so psiphon-tunnel-core can transparently
+     * route the retried stream onto another healthy tunnel in the multi-connection pool.
+     */
+    private suspend fun connectSocks5WithRetry(dstHost: String, dstPort: Int): Socket {
+        val attempts = 1 + maxConnectRetries.coerceIn(0, 3)
+        var lastError: Exception? = null
+        for (attempt in 0 until attempts) {
+            if (!running.get()) throw IllegalStateException("Bridge stopped")
+            try {
+                val timeoutMs = if (attempt == 0) 6500 else 5000
+                return connectSocks5(dstHost, dstPort, timeoutMs = timeoutMs)
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt + 1 < attempts && running.get()) {
+                    onTcpFlowRetry?.invoke()
+                    val backoffMs = 120L + (attempt * 100L) + ((System.nanoTime() and 0x3FL))
+                    kotlinx.coroutines.delay(backoffMs)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("SOCKS5 pool connect failed")
+    }
+
     private fun readFully(input: java.io.InputStream, buf: ByteArray) {
         var offset = 0
         while (offset < buf.size) {
@@ -517,13 +574,14 @@ class TunToSocksBridge(
                 val readBuf = acquireRelayBuffer()
                 try {
                     val dstHost = ipToString(key.dstIp)
-                    val sock = connectSocks5(dstHost, key.dstPort, timeoutMs = 7000)
+                    val sock = connectSocks5WithRetry(dstHost, key.dstPort)
                     if (closed) {
                         sock.close()
                         return@launch
                     }
                     remoteSocket = sock
                     connected = true
+                    onTcpFlowSuccess?.invoke()
                     sendSynAck()
 
                     val remoteOut = sock.getOutputStream()
@@ -576,10 +634,12 @@ class TunToSocksBridge(
                         mySeq = (mySeq + 1L) and 0xFFFFFFFFL
                     }
                 } catch (_: Exception) {
+                    if (!connected) onTcpFlowFailure?.invoke()
                     close(sendRst = true)
                 } finally {
                     releaseRelayBuffer(readBuf)
                     tcpSessions.remove(key)
+                    TunnelStateHolder.updateActiveTcpFlows(tcpSessions.size)
                     runCatching { remoteSocket?.close() }
                 }
             }
@@ -677,6 +737,7 @@ class TunToSocksBridge(
             if (closed) return
             closed = true
             tcpSessions.remove(key)
+            TunnelStateHolder.updateActiveTcpFlows(tcpSessions.size)
             if (sendRst) {
                 sendTcpReset(key.dstIp, key.dstPort, key.srcIp, key.srcPort, mySeq, clientAck)
             }

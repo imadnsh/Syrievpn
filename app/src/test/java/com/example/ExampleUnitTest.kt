@@ -164,4 +164,177 @@ class ExampleUnitTest {
         assertFalse(com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(10012, allowGameUdpBypass = false))
         assertFalse(com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(5000, allowGameUdpBypass = false))
     }
+
+    @Test
+    fun loadBalancePolicy_computesConfigAcrossModesAndBounds() {
+        val single = com.example.vpn.LoadBalancePolicy.computePsiphonPoolConfig(
+            com.example.data.VpnSettings(tunnelPoolSize = 1, workerPoolSize = 4, loadBalanceFailover = true),
+        )
+        assertEquals(1, single.tunnelPoolSize)
+        assertEquals(4, single.workerPoolSize)
+        assertEquals(2000, single.serverAffinityGraceMs)
+        assertEquals(1, single.maxConnectRetries)
+
+        val spread = com.example.vpn.LoadBalancePolicy.computePsiphonPoolConfig(
+            com.example.data.VpnSettings(tunnelPoolSize = 4, workerPoolSize = 6, loadBalanceFailover = true),
+        )
+        assertEquals(4, spread.tunnelPoolSize)
+        assertEquals(8, spread.workerPoolSize) // raised to at least 2x tunnels
+        assertEquals(16, spread.workerPoolMaxSize)
+        assertEquals(0, spread.serverAffinityGraceMs)
+        assertEquals(2, spread.maxConnectRetries)
+
+        val clampedNoFailover = com.example.vpn.LoadBalancePolicy.computePsiphonPoolConfig(
+            com.example.data.VpnSettings(tunnelPoolSize = 99, workerPoolSize = 1, loadBalanceFailover = false),
+        )
+        assertEquals(8, clampedNoFailover.tunnelPoolSize)
+        assertEquals(16, clampedNoFailover.workerPoolSize)
+        assertEquals(0, clampedNoFailover.maxConnectRetries)
+
+        assertEquals(com.example.data.LoadBalanceMode.SINGLE, com.example.data.LoadBalanceMode.fromPoolSize(1))
+        assertEquals(com.example.data.LoadBalanceMode.BALANCED, com.example.data.LoadBalanceMode.fromPoolSize(2))
+        assertEquals(com.example.data.LoadBalanceMode.SPREAD, com.example.data.LoadBalanceMode.fromPoolSize(4))
+        assertEquals(com.example.data.LoadBalanceMode.TURBO_POOL, com.example.data.LoadBalanceMode.fromPoolSize(6))
+    }
+
+    @Test
+    fun loadBalancePolicy_parsesActiveTunnelCountNotices() {
+        assertEquals(3, com.example.vpn.LoadBalancePolicy.parseActiveTunnelCount("""Tunnels: {"count":3}"""))
+        assertEquals(
+            4,
+            com.example.vpn.LoadBalancePolicy.parseActiveTunnelCount(
+                """{"noticeType":"Tunnels","data":{"count":4}}""",
+            ),
+        )
+        assertEquals(2, com.example.vpn.LoadBalancePolicy.parseActiveTunnelCount("establishedTunnelsCount=2"))
+        assertEquals(null, com.example.vpn.LoadBalancePolicy.parseActiveTunnelCount("ConnectedServerRegion: BE"))
+        assertEquals(null, com.example.vpn.LoadBalancePolicy.parseActiveTunnelCount("""ExitingTunnels: {"count":0}"""))
+        assertEquals(null, com.example.vpn.LoadBalancePolicy.parseActiveTunnelCount(""))
+    }
+
+    @Test
+    fun loadBalancePolicy_gradesPoolHealthAndReconnectCooldown() {
+        assertEquals(
+            com.example.data.PoolHealth.OFFLINE,
+            com.example.vpn.LoadBalancePolicy.computePoolHealth(false, 4, 4, 0),
+        )
+        assertEquals(
+            com.example.data.PoolHealth.SINGLE,
+            com.example.vpn.LoadBalancePolicy.computePoolHealth(true, 1, 1, 0),
+        )
+        assertEquals(
+            com.example.data.PoolHealth.WARMING,
+            com.example.vpn.LoadBalancePolicy.computePoolHealth(true, 4, 2, 0),
+        )
+        assertEquals(
+            com.example.data.PoolHealth.HEALTHY,
+            com.example.vpn.LoadBalancePolicy.computePoolHealth(true, 4, 4, 1),
+        )
+        assertEquals(
+            com.example.data.PoolHealth.DEGRADED,
+            com.example.vpn.LoadBalancePolicy.computePoolHealth(true, 4, 4, 3),
+        )
+
+        assertFalse(com.example.vpn.LoadBalancePolicy.shouldTriggerPoolReconnect(false, 10, 60_000L))
+        assertFalse(com.example.vpn.LoadBalancePolicy.shouldTriggerPoolReconnect(true, 5, 60_000L))
+        assertFalse(com.example.vpn.LoadBalancePolicy.shouldTriggerPoolReconnect(true, 6, 10_000L))
+        assertTrue(com.example.vpn.LoadBalancePolicy.shouldTriggerPoolReconnect(true, 6, 25_000L))
+    }
+
+    @Test
+    fun privacyShields_allThreeDefaultOff() {
+        val defaults = com.example.data.VpnSettings()
+        assertFalse(defaults.fullProtectionEnabled)
+        assertFalse(defaults.stealthAdBlockerEnabled)
+        assertFalse(defaults.simShieldEnabled)
+        assertTrue(defaults.isSmartAuto)
+    }
+
+    @Test
+    fun stealthAdBlocker_blocksAdsAndProtectsGamesChatGptAndAntiAdblock() {
+        // Pure ads / popunders / trackers blocked
+        assertTrue(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("ads.doubleclick.net"))
+        assertTrue(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("popads.net"))
+        assertTrue(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("sub.exoclick.com"))
+        assertTrue(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("cdn.taboola.com"))
+
+        // Essential apps, games, logins, videos & anti-adblock bait domains NEVER blocked
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("chatgpt.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("api.openai.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("auth.riotgames.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("pubgmobile.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("rr1---sn.googlevideo.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("googlesyndication.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("fundingchoicesmessages.google.com"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockAdDomain("example.com"))
+
+        // Carrier/IP lookup trackers blocked only by carrier filter
+        assertTrue(com.example.vpn.StealthAdBlocker.shouldBlockCarrierLeakDomain("api.ipify.org"))
+        assertTrue(com.example.vpn.StealthAdBlocker.shouldBlockCarrierLeakDomain("opencellid.org"))
+        assertFalse(com.example.vpn.StealthAdBlocker.shouldBlockCarrierLeakDomain("chatgpt.com"))
+    }
+
+    @Test
+    fun stealthAdBlocker_parsesDnsQueryAndBuildsSyntheticReplies() {
+        fun buildQuery(domain: String, qType: Int): ByteArray {
+            val out = mutableListOf<Byte>()
+            // TxID 0x1234, RD=1, QDCOUNT=1
+            out.addAll(listOf(0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00).map { it.toByte() })
+            for (label in domain.split('.')) {
+                out.add(label.length.toByte())
+                out.addAll(label.toByteArray(Charsets.US_ASCII).toList())
+            }
+            out.add(0x00)
+            out.add(((qType ushr 8) and 0xFF).toByte())
+            out.add((qType and 0xFF).toByte())
+            out.add(0x00)
+            out.add(0x01) // IN
+            return out.toByteArray()
+        }
+
+        val aQuery = buildQuery("ads.doubleclick.net", 1)
+        assertEquals("ads.doubleclick.net", com.example.vpn.StealthAdBlocker.extractQueryDomain(aQuery))
+        assertEquals(1, com.example.vpn.StealthAdBlocker.extractQueryType(aQuery))
+        val aResp = com.example.vpn.StealthAdBlocker.buildBlockedDnsResponse(aQuery)!!
+        assertEquals(0x12.toByte(), aResp[0])
+        assertEquals(0x34.toByte(), aResp[1])
+        assertEquals(1, aResp[7].toInt() and 0xFF) // ANCOUNT = 1
+        assertEquals(0, aResp[aResp.size - 1].toInt() and 0xFF) // 0.0.0.0
+        assertEquals(0, aResp[aResp.size - 4].toInt() and 0xFF)
+
+        val aaaaQuery = buildQuery("ads.doubleclick.net", 28)
+        val aaaaResp = com.example.vpn.StealthAdBlocker.buildBlockedDnsResponse(aaaaQuery)!!
+        assertEquals(0, aaaaResp[7].toInt() and 0xFF) // NODATA (ANCOUNT = 0)
+    }
+
+    @Test
+    fun simPrivacyInspector_computesHonestStealthScore() {
+        val exposed = com.example.vpn.SimPrivacyInspector.computeStealthScore(
+            simPresent = true,
+            airplaneModeOn = false,
+            vpnConnected = false,
+            fullDeviceTunnel = false,
+            udpBypassDisabled = false,
+            simShieldEnabled = false,
+        )
+        val protectedWithSim = com.example.vpn.SimPrivacyInspector.computeStealthScore(
+            simPresent = true,
+            airplaneModeOn = false,
+            vpnConnected = true,
+            fullDeviceTunnel = true,
+            udpBypassDisabled = true,
+            simShieldEnabled = true,
+        )
+        val airplaneWifiNoSim = com.example.vpn.SimPrivacyInspector.computeStealthScore(
+            simPresent = false,
+            airplaneModeOn = true,
+            vpnConnected = true,
+            fullDeviceTunnel = true,
+            udpBypassDisabled = true,
+            simShieldEnabled = true,
+        )
+        assertEquals(0, exposed)
+        assertEquals(70, protectedWithSim) // honest: never 100 while physical SIM is present
+        assertEquals(100, airplaneWifiNoSim)
+    }
 }

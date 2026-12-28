@@ -25,6 +25,8 @@ class VpnSettingsRepository(private val context: Context) {
         val DNS_PROVIDER = stringPreferencesKey("dns_provider")
         val WORKER_POOL_SIZE = intPreferencesKey("worker_pool_size")
         val TUNNEL_POOL_SIZE = intPreferencesKey("tunnel_pool_size")
+        val LOAD_BALANCE_MODE = stringPreferencesKey("load_balance_mode")
+        val LOAD_BALANCE_FAILOVER = booleanPreferencesKey("load_balance_failover")
         val MTU = intPreferencesKey("mtu")
         val ENABLE_DNS_CACHE = booleanPreferencesKey("enable_dns_cache")
         val GAME_UDP_DIRECT_RELAY = booleanPreferencesKey("game_udp_direct_relay")
@@ -34,6 +36,9 @@ class VpnSettingsRepository(private val context: Context) {
         val ONLY_CLEAN_ENTRIES = booleanPreferencesKey("only_clean_entries")
         val HTTP_PROXY_ASSIST = booleanPreferencesKey("http_proxy_assist")
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
+        val FULL_PROTECTION_ENABLED = booleanPreferencesKey("full_protection_enabled")
+        val STEALTH_AD_BLOCKER_ENABLED = booleanPreferencesKey("stealth_ad_blocker_enabled")
+        val SIM_SHIELD_ENABLED = booleanPreferencesKey("sim_shield_enabled")
     }
 
     val settingsFlow: Flow<VpnSettings> = context.vpnPrefsDataStore.data.map { prefs ->
@@ -58,6 +63,10 @@ class VpnSettingsRepository(private val context: Context) {
             SpeedProfile.BALANCED -> 2
             SpeedProfile.LOW_LATENCY -> 1
         }
+        val poolSize = (prefs[Keys.TUNNEL_POOL_SIZE] ?: defaultPool).coerceIn(1, 8)
+        val lbMode = prefs[Keys.LOAD_BALANCE_MODE]?.let { name ->
+            runCatching { LoadBalanceMode.valueOf(name) }.getOrNull()
+        } ?: LoadBalanceMode.fromPoolSize(poolSize)
 
         VpnSettings(
             selectedRegion = prefs[Keys.SELECTED_REGION] ?: "",
@@ -66,7 +75,9 @@ class VpnSettingsRepository(private val context: Context) {
             speedProfile = profile,
             dnsProvider = dns,
             workerPoolSize = (prefs[Keys.WORKER_POOL_SIZE] ?: 12).coerceIn(4, 16),
-            tunnelPoolSize = (prefs[Keys.TUNNEL_POOL_SIZE] ?: defaultPool).coerceIn(1, 4),
+            tunnelPoolSize = poolSize,
+            loadBalanceMode = lbMode,
+            loadBalanceFailover = prefs[Keys.LOAD_BALANCE_FAILOVER] ?: true,
             mtu = (prefs[Keys.MTU] ?: 1320).coerceIn(1280, 1500),
             enableDnsCache = prefs[Keys.ENABLE_DNS_CACHE] ?: true,
             gameUdpDirectRelay = prefs[Keys.GAME_UDP_DIRECT_RELAY] ?: true,
@@ -76,6 +87,9 @@ class VpnSettingsRepository(private val context: Context) {
             onlyCleanEntries = prefs[Keys.ONLY_CLEAN_ENTRIES] ?: true,
             httpProxyAssist = prefs[Keys.HTTP_PROXY_ASSIST] ?: true,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
+            fullProtectionEnabled = prefs[Keys.FULL_PROTECTION_ENABLED] ?: false,
+            stealthAdBlockerEnabled = prefs[Keys.STEALTH_AD_BLOCKER_ENABLED] ?: false,
+            simShieldEnabled = prefs[Keys.SIM_SHIELD_ENABLED] ?: false,
         )
     }
 
@@ -101,13 +115,15 @@ class VpnSettingsRepository(private val context: Context) {
 
     suspend fun setSpeedProfile(profile: SpeedProfile) {
         context.vpnPrefsDataStore.edit {
-            it[Keys.SPEED_PROFILE] = profile.name
-            it[Keys.WORKER_POOL_SIZE] = profile.defaultWorkers
-            it[Keys.TUNNEL_POOL_SIZE] = when (profile) {
+            val pool = when (profile) {
                 SpeedProfile.MAX_THROUGHPUT -> 4
                 SpeedProfile.BALANCED -> 2
                 SpeedProfile.LOW_LATENCY -> 1
             }
+            it[Keys.SPEED_PROFILE] = profile.name
+            it[Keys.WORKER_POOL_SIZE] = profile.defaultWorkers
+            it[Keys.TUNNEL_POOL_SIZE] = pool
+            it[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.fromPoolSize(pool).name
         }
     }
 
@@ -120,7 +136,23 @@ class VpnSettingsRepository(private val context: Context) {
     }
 
     suspend fun setTunnelPoolSize(size: Int) {
-        context.vpnPrefsDataStore.edit { it[Keys.TUNNEL_POOL_SIZE] = size.coerceIn(1, 4) }
+        val clamped = size.coerceIn(1, 8)
+        context.vpnPrefsDataStore.edit {
+            it[Keys.TUNNEL_POOL_SIZE] = clamped
+            it[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.fromPoolSize(clamped).name
+        }
+    }
+
+    suspend fun setLoadBalanceMode(mode: LoadBalanceMode) {
+        context.vpnPrefsDataStore.edit {
+            it[Keys.LOAD_BALANCE_MODE] = mode.name
+            it[Keys.TUNNEL_POOL_SIZE] = mode.tunnelCount
+            it[Keys.WORKER_POOL_SIZE] = mode.recommendedWorkers
+        }
+    }
+
+    suspend fun setLoadBalanceFailover(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.LOAD_BALANCE_FAILOVER] = enabled }
     }
 
     suspend fun setMtu(mtu: Int) {
@@ -185,6 +217,18 @@ class VpnSettingsRepository(private val context: Context) {
         context.vpnPrefsDataStore.edit { it[Keys.AUTO_RECONNECT] = enabled }
     }
 
+    suspend fun setFullProtectionEnabled(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.FULL_PROTECTION_ENABLED] = enabled }
+    }
+
+    suspend fun setStealthAdBlockerEnabled(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.STEALTH_AD_BLOCKER_ENABLED] = enabled }
+    }
+
+    suspend fun setSimShieldEnabled(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.SIM_SHIELD_ENABLED] = enabled }
+    }
+
     /**
      * One-tap Syria & Gaming Smart Auto preset:
      * - Auto region (races clean online pool; EU hubs nearest to Syria win first)
@@ -201,11 +245,13 @@ class VpnSettingsRepository(private val context: Context) {
             prefs[Keys.DNS_PROVIDER] = DnsProvider.CLOUDFLARE.name
             prefs[Keys.WORKER_POOL_SIZE] = 12
             prefs[Keys.TUNNEL_POOL_SIZE] = 2
+            prefs[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.BALANCED.name
+            prefs[Keys.LOAD_BALANCE_FAILOVER] = true
             prefs[Keys.MTU] = 1320
             prefs[Keys.ENABLE_DNS_CACHE] = true
             prefs[Keys.GAME_UDP_DIRECT_RELAY] = true
-            prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.FULL_DEVICE.name
             prefs[Keys.ACTIVE_GAME_NAME] = ""
+            prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.FULL_DEVICE.name
             prefs[Keys.ONLY_CLEAN_ENTRIES] = true
             prefs[Keys.HTTP_PROXY_ASSIST] = true
             prefs[Keys.AUTO_RECONNECT] = true

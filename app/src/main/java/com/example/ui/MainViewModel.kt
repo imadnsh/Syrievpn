@@ -9,6 +9,7 @@ import com.example.data.AirNodeResult
 import com.example.data.DnsProvider
 import com.example.data.GameCatalog
 import com.example.data.GameProfile
+import com.example.data.LoadBalanceMode
 import com.example.data.ProbeProgress
 import com.example.data.ProtocolMode
 import com.example.data.RegionSummary
@@ -226,7 +227,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTunnelPoolSize(size: Int) {
-        viewModelScope.launch { settingsRepo.setTunnelPoolSize(size) }
+        val clamped = size.coerceIn(1, 8)
+        TunnelStateHolder.configureLoadBalanceTarget(clamped)
+        viewModelScope.launch { settingsRepo.setTunnelPoolSize(clamped) }
+    }
+
+    fun setLoadBalanceMode(mode: LoadBalanceMode) {
+        TunnelStateHolder.configureLoadBalanceTarget(mode.tunnelCount)
+        viewModelScope.launch {
+            settingsRepo.setLoadBalanceMode(mode)
+            TunnelStateHolder.addLog(
+                "LB",
+                "Load Balance mode set to ${mode.displayName} (${mode.tunnelCount}x tunnels, ${mode.recommendedWorkers}x workers)",
+            )
+            val status = TunnelStateHolder.metrics.value.status
+            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
+                PulseVpnService.sendDisconnect(getApplication())
+            }
+        }
+    }
+
+    fun setLoadBalanceFailover(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setLoadBalanceFailover(enabled) }
     }
 
     fun setMtu(mtu: Int) {
@@ -259,6 +281,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoReconnect(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setAutoReconnect(enabled) }
+    }
+
+    fun setFullProtectionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setFullProtectionEnabled(enabled)
+            TunnelStateHolder.addLog(
+                "SHIELD",
+                if (enabled) "Full Protection ON (FLAG_SECURE + hardware watchdog + zero-leak lock)" else "Full Protection OFF",
+            )
+            val status = TunnelStateHolder.metrics.value.status
+            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
+                PulseVpnService.sendDisconnect(getApplication())
+            }
+        }
+    }
+
+    fun setStealthAdBlockerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setStealthAdBlockerEnabled(enabled)
+            TunnelStateHolder.addLog(
+                "ADBLOCK",
+                if (enabled) "Stealth Ad Blocker ON (low-detection DNS filter)" else "Stealth Ad Blocker OFF",
+            )
+            val status = TunnelStateHolder.metrics.value.status
+            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
+                PulseVpnService.sendDisconnect(getApplication())
+            }
+        }
+    }
+
+    fun setSimShieldEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setSimShieldEnabled(enabled)
+            TunnelStateHolder.addLog(
+                "SIM",
+                if (enabled) "SIM & Carrier Shield ON (carrier-tracker DNS filter + cellular bypass lock)" else "SIM & Carrier Shield OFF",
+            )
+            val status = TunnelStateHolder.metrics.value.status
+            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
+                PulseVpnService.sendDisconnect(getApplication())
+            }
+        }
     }
 
     fun applySyriaSmartAuto() {

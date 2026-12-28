@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.GameProfile
+import com.example.data.PoolHealth
 import com.example.data.PsiphonConstants
 import com.example.data.SpeedProfile
 import com.example.data.TunnelStatus
@@ -74,6 +75,7 @@ fun HomeScreen(
     onSelectProfile: (SpeedProfile) -> Unit,
     onQuickBoostGame: (GameProfile) -> Unit = {},
     onOpenGames: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onApplySmartAuto: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -239,6 +241,41 @@ fun HomeScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                }
+            }
+
+            // Hardware camera / virtual display alert banner (Full Protection mode)
+            AnimatedVisibility(
+                visible = state.settings.fullProtectionEnabled && (metrics.cameraInUseAlert || metrics.screenCaptureAlert),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    shape = MaterialTheme.shapes.small,
+                    color = SignalRed.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, SignalRed.copy(alpha = 0.6f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = SignalRed,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = buildString {
+                                if (metrics.cameraInUseAlert) append("ALERT: ${metrics.activeCameraLabel.ifBlank { "Camera" }} active! ")
+                                if (metrics.screenCaptureAlert) append("Virtual/recording display detected!")
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SignalRed,
+                        )
+                    }
                 }
             }
 
@@ -479,6 +516,73 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .height(58.dp),
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Multi-Connection Load Balancer Live Status Card
+            val lbAccent = when (metrics.poolHealth) {
+                PoolHealth.HEALTHY -> SignalEmerald
+                PoolHealth.DEGRADED -> SignalAmber
+                PoolHealth.WARMING -> ElectricSky
+                PoolHealth.SINGLE -> PulseCyan
+                PoolHealth.OFFLINE -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val lbTarget = if (metrics.status == TunnelStatus.CONNECTED) metrics.targetTunnelCount else state.settings.tunnelPoolSize
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(onClick = onOpenSettings)
+                    .testTag("home_load_balance_card"),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(
+                    1.dp,
+                    if (metrics.status == TunnelStatus.CONNECTED) lbAccent.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = "LOAD BALANCER • ${state.settings.loadBalanceMode.displayName.uppercase()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (metrics.status == TunnelStatus.CONNECTED) {
+                                "${metrics.activeTunnelCount}/$lbTarget tunnels • ${metrics.activeTcpFlows} flows • ${metrics.retriedTcpFlows} retries"
+                            } else {
+                                "$lbTarget parallel tunnel(s) • Failover ${if (state.settings.loadBalanceFailover) "ON" else "OFF"} • Tap to tune"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = lbAccent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, lbAccent.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            text = if (metrics.status == TunnelStatus.CONNECTED) metrics.poolHealth.label else state.settings.loadBalanceMode.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = lbAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 

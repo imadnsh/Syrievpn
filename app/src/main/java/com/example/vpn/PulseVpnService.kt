@@ -52,6 +52,12 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
     @Volatile
     private var lastNotificationUpdateMs: Long = 0L
 
+    @Volatile
+    private var lastAutoReconnectMs: Long = 0L
+
+    @Volatile
+    private var lastLoggedTunnelCount: Int = -1
+
     companion object {
         const val ACTION_CONNECT = "com.example.vpn.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
@@ -172,10 +178,15 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 throw IllegalStateException("No embedded servers available for the selected filter.")
             }
 
-            activeConfigJson = buildPsiphonConfig(settings)
+            val poolConfig = LoadBalancePolicy.computePsiphonPoolConfig(settings)
+            lastLoggedTunnelCount = -1
+            lastAutoReconnectMs = 0L
+            TunnelStateHolder.configureLoadBalanceTarget(poolConfig.tunnelPoolSize)
+
+            activeConfigJson = buildPsiphonConfig(settings, poolConfig)
             TunnelStateHolder.addLog(
                 "CORE",
-                "Starting Turbo pool=$serverCount tunnels=${settings.tunnelPoolSize}x workers=${settings.workerPoolSize}x mtu=${settings.mtu} mode=${settings.protocolMode.badge}",
+                "Starting LoadBalance pool=$serverCount mode=${settings.loadBalanceMode.displayName} tunnels=${poolConfig.tunnelPoolSize}x workers=${poolConfig.workerPoolSize}/${poolConfig.workerPoolMaxSize} retries=${poolConfig.maxConnectRetries} mtu=${settings.mtu}",
             )
 
             val tunnel = PsiphonTunnel.newPsiphonTunnel(this)
@@ -193,7 +204,10 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         }
     }
 
-    private fun buildPsiphonConfig(settings: VpnSettings): String {
+    private fun buildPsiphonConfig(
+        settings: VpnSettings,
+        poolConfig: LoadBalancePolicy.PsiphonPoolConfig = LoadBalancePolicy.computePsiphonPoolConfig(settings),
+    ): String {
         val dataDir = File(filesDir, "psiphon_core").apply { mkdirs() }
         val json = JSONObject().apply {
             put("ClientVersion", PsiphonConstants.CLIENT_VERSION)
@@ -208,10 +222,12 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             put("EmitServerAlerts", true)
             put("EstablishTunnelTimeoutSeconds", 60)
             put("EstablishTunnelPausePeriodSeconds", if (settings.autoReconnect) 1 else 5)
-            put("TunnelPoolSize", settings.tunnelPoolSize.coerceIn(1, 4))
-            put("ConnectionWorkerPoolSize", settings.workerPoolSize.coerceIn(4, 16))
-            put("StaggerConnectionWorkersMilliseconds", 0)
-            put("InitialLimitTunnelProtocolsCandidateCount", settings.workerPoolSize.coerceIn(4, 16))
+            put("TunnelPoolSize", poolConfig.tunnelPoolSize)
+            put("ConnectionWorkerPoolSize", poolConfig.workerPoolSize)
+            put("ConnectionWorkerPoolMaxSize", poolConfig.workerPoolMaxSize)
+            put("StaggerConnectionWorkersMilliseconds", poolConfig.staggerMs)
+            put("EstablishTunnelServerAffinityGracePeriodMilliseconds", poolConfig.serverAffinityGraceMs)
+            put("InitialLimitTunnelProtocolsCandidateCount", poolConfig.workerPoolSize)
             put("NetworkLatencyMultiplierLambda", settings.speedProfile.latencyLambda)
             put("DisablePeriodicSshKeepAlive", false)
             put("TunnelWholeDevice", 0)
@@ -267,8 +283,17 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 TunnelStateHolder.addLog("TURBO", "HTTP proxy turbo assist enabled on 127.0.0.1:$httpPort")
             }
 
-            // Per-App Split Tunneling (GearUP TProxy-style game isolation!)
-            when (activeSettings.splitTunnelMode) {
+            // Per-App Split Tunneling (forced to FULL_DEVICE while Full Protection or SIM Shield is ON)
+            val strictZeroLeak = activeSettings.fullProtectionEnabled || activeSettings.simShieldEnabled
+            val effectiveSplitMode = if (strictZeroLeak) {
+                com.example.data.SplitTunnelMode.FULL_DEVICE
+            } else {
+                activeSettings.splitTunnelMode
+            }
+            if (strictZeroLeak && activeSettings.splitTunnelMode != com.example.data.SplitTunnelMode.FULL_DEVICE) {
+                TunnelStateHolder.addLog("SHIELD", "Privacy shield forced FULL_DEVICE tunnel (zero app bypass)")
+            }
+            when (effectiveSplitMode) {
                 com.example.data.SplitTunnelMode.SELECTED_GAMES_ONLY -> {
                     val allowed = activeSettings.selectedGamePackages
                     var added = 0
@@ -304,6 +329,8 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
             tunInterface = pfd
 
+            val poolConfig = LoadBalancePolicy.computePsiphonPoolConfig(activeSettings)
+            val effectiveGameUdp = if (strictZeroLeak) false else activeSettings.gameUdpDirectRelay
             val packetBridge = TunToSocksBridge(
                 tunFd = pfd,
                 socksHost = "127.0.0.1",
@@ -311,14 +338,23 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 dnsFallbackIp = activeSettings.dnsProvider.primaryIp,
                 mtu = effectiveMtu,
                 enableDnsCache = activeSettings.enableDnsCache,
-                gameUdpDirectRelay = activeSettings.gameUdpDirectRelay,
+                gameUdpDirectRelay = effectiveGameUdp,
+                stealthAdBlockerEnabled = activeSettings.stealthAdBlockerEnabled,
+                simShieldEnabled = activeSettings.simShieldEnabled,
+                maxConnectRetries = poolConfig.maxConnectRetries,
                 protectUdpSocket = { sock -> protect(sock) },
+                onTcpFlowRetry = { TunnelStateHolder.recordTcpFlowRetry() },
+                onTcpFlowSuccess = { TunnelStateHolder.recordTcpFlowSuccess() },
+                onTcpFlowFailure = {
+                    val streak = TunnelStateHolder.recordTcpFlowFailure()
+                    maybeTriggerPoolFailover(streak)
+                },
             )
             bridge = packetBridge
             packetBridge.start()
             TunnelStateHolder.addLog(
                 "TUN",
-                "Turbo v3 TUN active (MTU=$effectiveMtu, GameUDP=${activeSettings.gameUdpDirectRelay}, DNS Cache=${activeSettings.enableDnsCache}) -> SOCKS5 :$currentSocks",
+                "TUN active (${poolConfig.tunnelPoolSize}x pool, adBlock=${activeSettings.stealthAdBlockerEnabled}, simShield=${activeSettings.simShieldEnabled}, strictLock=$strictZeroLeak, MTU=$effectiveMtu) -> SOCKS5 :$currentSocks",
             )
         } catch (e: Exception) {
             TunnelStateHolder.addLog("TUN", "TUN setup error: ${e.message}", isError = true)
@@ -381,19 +417,41 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 isError = trimmed.contains("error", ignoreCase = true),
             )
         }
+        // Parse live established tunnel count from Go core Tunnels notices
+        LoadBalancePolicy.parseActiveTunnelCount(trimmed)?.let { count ->
+            TunnelStateHolder.updateActiveTunnelCount(count)
+            if (count != lastLoggedTunnelCount) {
+                lastLoggedTunnelCount = count
+                val target = activeSettings.tunnelPoolSize
+                TunnelStateHolder.addLog("LB", "Active tunnel pool: $count/$target established")
+            }
+        }
         // Extract selected protocol if present in Go notice
         if (trimmed.contains("TUNNEL_PROTOCOL", ignoreCase = true) || trimmed.contains("SSH") || trimmed.contains("QUIC")) {
             val detected = when {
-                trimmed.contains("QUICv1") -> "QUICv1"
-                trimmed.contains("QUIC") -> "QUIC"
+                trimmed.contains("QUIC-OSSH") || trimmed.contains("QUIC") -> "QUIC-OSSH"
                 trimmed.contains("OSSH") -> "OSSH"
-                trimmed.contains("TLS") -> "TLS"
+                trimmed.contains("TLS-OSSH") || trimmed.contains("TLS") -> "TLS-OSSH"
                 trimmed.contains("MEEK") -> "MEEK"
                 trimmed.contains("SSH") -> "SSH"
                 else -> null
             }
             if (detected != null) {
                 TunnelStateHolder.updateServerInfo(protocolLabel = detected)
+            }
+        }
+    }
+
+    private fun maybeTriggerPoolFailover(consecutiveFailures: Int) {
+        if (!isRunning.get()) return
+        val now = System.currentTimeMillis()
+        val elapsed = if (lastAutoReconnectMs == 0L) Long.MAX_VALUE else now - lastAutoReconnectMs
+        if (LoadBalancePolicy.shouldTriggerPoolReconnect(activeSettings.loadBalanceFailover, consecutiveFailures, elapsed)) {
+            lastAutoReconnectMs = now
+            TunnelStateHolder.recordFailoverEvent()
+            TunnelStateHolder.addLog("LB", "Pool degraded ($consecutiveFailures failed flows) — rotating tunnels...")
+            serviceScope.launch {
+                runCatching { psiphonTunnel?.reconnectPsiphon() }
             }
         }
     }
@@ -420,10 +478,13 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         } else {
             TunnelStatus.CONNECTING
         }
+        if (next == TunnelStatus.RECONNECTING && current == TunnelStatus.CONNECTED) {
+            TunnelStateHolder.recordFailoverEvent()
+        }
         TunnelStateHolder.setStatus(next)
         updateNotification(
             title = getString(if (next == TunnelStatus.RECONNECTING) R.string.vpn_status_reconnecting else R.string.vpn_status_connecting),
-            text = "Negotiating fastest server...",
+            text = "Negotiating ${activeSettings.tunnelPoolSize}x tunnel pool...",
         )
     }
 
@@ -474,9 +535,10 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             val region = m.activeRegion.ifBlank { "AUTO" }
             val downStr = formatRate(m.downBytesPerSec)
             val upStr = formatRate(m.upBytesPerSec)
+            val poolLabel = if (m.activeTunnelCount > 0) " • ${m.activeTunnelCount}/${m.targetTunnelCount}T" else ""
             updateNotification(
                 title = "PulseVPN • ${PsiphonConstants.regionFlag(region)} ${PsiphonConstants.regionName(region)}",
-                text = "↓ $downStr  •  ↑ $upStr",
+                text = "↓ $downStr  •  ↑ $upStr$poolLabel",
             )
         }
     }

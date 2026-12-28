@@ -158,6 +158,60 @@ enum class SplitTunnelMode(
     ),
 }
 
+enum class LoadBalanceMode(
+    val displayName: String,
+    val badge: String,
+    val subtitle: String,
+    val tunnelCount: Int,
+    val recommendedWorkers: Int,
+) {
+    SINGLE(
+        displayName = "Single",
+        badge = "1x",
+        subtitle = "1 tunnel • Lowest RAM & fixed exit IP",
+        tunnelCount = 1,
+        recommendedWorkers = 6,
+    ),
+    BALANCED(
+        displayName = "Smart 2x",
+        badge = "2x",
+        subtitle = "2 parallel tunnels • Best for Syria 4G+/Wi-Fi",
+        tunnelCount = 2,
+        recommendedWorkers = 12,
+    ),
+    SPREAD(
+        displayName = "Multi 4x",
+        badge = "4x",
+        subtitle = "Spreads flows across up to 4 servers",
+        tunnelCount = 4,
+        recommendedWorkers = 14,
+    ),
+    TURBO_POOL(
+        displayName = "Turbo 6x",
+        badge = "6x",
+        subtitle = "Max parallel pool with rapid failover",
+        tunnelCount = 6,
+        recommendedWorkers = 16,
+    );
+
+    companion object {
+        fun fromPoolSize(poolSize: Int): LoadBalanceMode = when {
+            poolSize <= 1 -> SINGLE
+            poolSize <= 3 -> BALANCED
+            poolSize <= 5 -> SPREAD
+            else -> TURBO_POOL
+        }
+    }
+}
+
+enum class PoolHealth(val label: String) {
+    OFFLINE("Offline"),
+    SINGLE("Single"),
+    WARMING("Warming"),
+    HEALTHY("Healthy"),
+    DEGRADED("Failing Over"),
+}
+
 data class AirNodeResult(
     val serverId: String,
     val ip: String,
@@ -181,6 +235,8 @@ data class VpnSettings(
     val dnsProvider: DnsProvider = DnsProvider.CLOUDFLARE,
     val workerPoolSize: Int = 12, // Fast parallel connect racing past blocked/throttled routes
     val tunnelPoolSize: Int = 2, // Optimal 2x multipath for Syria ADSL/4G without upload bufferbloat
+    val loadBalanceMode: LoadBalanceMode = LoadBalanceMode.BALANCED,
+    val loadBalanceFailover: Boolean = true, // Retries stalled TCP flows across healthy pool tunnels
     val mtu: Int = 1320, // Syria Telecom PPPoE & Syriatel/MTN 4G safe MTU (prevents fragmentation)
     val enableDnsCache: Boolean = true,
     val gameUdpDirectRelay: Boolean = true, // Ordered FIFO UDP-over-UDP (DSCP EF 0xB8) for PUBG Mobile & Wild Rift
@@ -190,6 +246,10 @@ data class VpnSettings(
     val onlyCleanEntries: Boolean = true,
     val httpProxyAssist: Boolean = true,
     val autoReconnect: Boolean = true,
+    // Optional privacy shields — ALL OFF by default per user choice
+    val fullProtectionEnabled: Boolean = false,
+    val stealthAdBlockerEnabled: Boolean = false,
+    val simShieldEnabled: Boolean = false,
 ) {
     val isSmartAuto: Boolean
         get() = selectedRegion.isBlank() &&
@@ -198,6 +258,8 @@ data class VpnSettings(
             splitTunnelMode == SplitTunnelMode.FULL_DEVICE &&
             mtu == 1320 &&
             tunnelPoolSize == 2 &&
+            loadBalanceMode == LoadBalanceMode.BALANCED &&
+            loadBalanceFailover &&
             enableDnsCache &&
             gameUdpDirectRelay &&
             onlyCleanEntries &&
@@ -226,6 +288,20 @@ data class TunnelMetrics(
     val peakUpBytesPerSec: Long = 0L,
     val dnsCacheHits: Long = 0L,
     val activeUdpFlows: Int = 0,
+    val activeTunnelCount: Int = 0,
+    val targetTunnelCount: Int = 2,
+    val activeTcpFlows: Int = 0,
+    val peakTcpFlows: Int = 0,
+    val retriedTcpFlows: Long = 0L,
+    val failedTcpFlows: Long = 0L,
+    val failoverCount: Int = 0,
+    val poolHealth: PoolHealth = PoolHealth.OFFLINE,
+    val adsBlockedCount: Long = 0L,
+    val carrierLeaksBlocked: Long = 0L,
+    val lastBlockedDomain: String = "",
+    val cameraInUseAlert: Boolean = false,
+    val activeCameraLabel: String = "",
+    val screenCaptureAlert: Boolean = false,
     val connectedSinceMs: Long = 0L,
     val activeProtocolLabel: String = "",
     val errorMessage: String = "",

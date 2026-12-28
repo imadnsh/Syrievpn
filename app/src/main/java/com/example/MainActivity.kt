@@ -109,6 +109,35 @@ private fun PulseVpnRoot(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
     val context = LocalContext.current
+    val activity = context as? Activity
+
+    androidx.compose.runtime.DisposableEffect(state.settings.fullProtectionEnabled, activity) {
+        val enabled = state.settings.fullProtectionEnabled
+        val monitor = if (enabled) {
+            com.example.vpn.HardwarePrivacyMonitor(
+                context = context,
+                onCameraStateChanged = { inUse, label ->
+                    com.example.vpn.TunnelStateHolder.updateCameraAlert(inUse, label)
+                },
+                onScreenCaptureRiskChanged = { risk ->
+                    com.example.vpn.TunnelStateHolder.updateScreenCaptureAlert(risk)
+                },
+            )
+        } else {
+            null
+        }
+        if (enabled) {
+            activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            monitor?.start()
+        } else {
+            activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            com.example.vpn.TunnelStateHolder.updateCameraAlert(false, "")
+            com.example.vpn.TunnelStateHolder.updateScreenCaptureAlert(false)
+        }
+        onDispose {
+            monitor?.stop()
+        }
+    }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -291,6 +320,7 @@ private fun TabContent(
                 onSelectProfile = { viewModel.setSpeedProfile(it) },
                 onQuickBoostGame = { game -> viewModel.boostGame(game) },
                 onOpenGames = { onSwitchTab(AppTab.GAMES) },
+                onOpenSettings = { onSwitchTab(AppTab.SETTINGS) },
                 onApplySmartAuto = { viewModel.applySyriaSmartAuto() },
             )
             AppTab.GAMES -> GamesScreen(
@@ -333,11 +363,16 @@ private fun TabContent(
                 onSelectDns = { viewModel.setDnsProvider(it) },
                 onWorkerPoolChange = { viewModel.setWorkerPoolSize(it) },
                 onTunnelPoolChange = { viewModel.setTunnelPoolSize(it) },
+                onSelectLoadBalanceMode = { viewModel.setLoadBalanceMode(it) },
+                onToggleLoadBalanceFailover = { viewModel.setLoadBalanceFailover(it) },
                 onSelectMtu = { viewModel.setMtu(it) },
                 onToggleDnsCache = { viewModel.setEnableDnsCache(it) },
                 onToggleCleanOnly = { viewModel.setOnlyCleanEntries(it) },
                 onToggleHttpAssist = { viewModel.setHttpProxyAssist(it) },
                 onToggleAutoReconnect = { viewModel.setAutoReconnect(it) },
+                onToggleFullProtection = { viewModel.setFullProtectionEnabled(it) },
+                onToggleStealthAdBlocker = { viewModel.setStealthAdBlockerEnabled(it) },
+                onToggleSimShield = { viewModel.setSimShieldEnabled(it) },
                 onApplySmartAuto = { viewModel.applySyriaSmartAuto() },
                 onPinWidget = { viewModel.requestPinWidget() },
                 onClearLogs = { viewModel.clearLogs() },
