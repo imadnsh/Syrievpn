@@ -59,6 +59,25 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         private const val NOTIFICATION_CHANNEL_ID = "pulsevpn_tunnel_channel"
         private const val NOTIFICATION_ID = 7001
 
+        // Exact protocol names accepted by psiphon-tunnel-core TunnelProtocols.Validate
+        val VALID_TUNNEL_PROTOCOLS = setOf(
+            "SSH",
+            "OSSH",
+            "TLS-OSSH",
+            "QUIC-OSSH",
+            "DTLS-OSSH",
+            "SHADOWSOCKS-OSSH",
+            "UNFRONTED-MEEK-OSSH",
+            "UNFRONTED-MEEK-HTTPS-OSSH",
+            "UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+            "FRONTED-MEEK-OSSH",
+            "FRONTED-MEEK-HTTP-OSSH",
+            "FRONTED-MEEK-HTTPS-OSSH",
+            "FRONTED-MEEK-QUIC-OSSH",
+            "CONJURE-OSSH",
+            "TAPDANCE-OSSH",
+        )
+
         fun startConnect(context: Context) {
             val intent = Intent(context, PulseVpnService::class.java).apply {
                 action = ACTION_CONNECT
@@ -214,8 +233,9 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             } else {
                 put("EgressRegion", "")
             }
-            if (settings.protocolMode.protocols.isNotEmpty()) {
-                put("LimitTunnelProtocols", JSONArray(settings.protocolMode.protocols))
+            val validRequested = settings.protocolMode.protocols.filter { it in VALID_TUNNEL_PROTOCOLS }
+            if (validRequested.isNotEmpty()) {
+                put("LimitTunnelProtocols", JSONArray(validRequested))
             }
         }
         return json.toString()

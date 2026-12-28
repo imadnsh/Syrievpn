@@ -24,8 +24,8 @@ enum class ProtocolMode(
     QUIC_UDP(
         displayName = "QUIC / UDP",
         badge = "QUIC",
-        description = "IETF QUIC over UDP — lowest latency and fastest browsing",
-        protocols = listOf("QUICv1", "QUIC"),
+        description = "QUIC-OSSH over UDP — lowest latency and fastest browsing",
+        protocols = listOf("QUIC-OSSH"),
     ),
     OSSH_FAST(
         displayName = "OSSH Fast",
@@ -37,7 +37,7 @@ enum class ProtocolMode(
         displayName = "TLS Stealth",
         badge = "TLS",
         description = "HTTPS port 443 wrapped tunnel for restricted networks",
-        protocols = listOf("TLS"),
+        protocols = listOf("TLS-OSSH"),
     ),
     SSH_DIRECT(
         displayName = "SSH Direct",
@@ -48,12 +48,14 @@ enum class ProtocolMode(
     MEEK_BYPASS(
         displayName = "Meek Bypass",
         badge = "MEEK",
-        description = "HTTP/HTTPS Meek fallback when direct ports are blocked",
+        description = "HTTP/HTTPS/QUIC Meek fallback when direct ports are blocked",
         protocols = listOf(
-            "UNFRONTED-MEEK-HTTPS-PASSTHROUGH-v2",
-            "UNFRONTED-MEEK-SESSION-TICKET-PASSTHROUGH-v2",
-            "UNFRONTED-MEEK-HTTPS",
-            "UNFRONTED-MEEK",
+            "UNFRONTED-MEEK-HTTPS-OSSH",
+            "UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+            "UNFRONTED-MEEK-OSSH",
+            "FRONTED-MEEK-HTTPS-OSSH",
+            "FRONTED-MEEK-QUIC-OSSH",
+            "FRONTED-MEEK-OSSH",
         ),
     ),
 }

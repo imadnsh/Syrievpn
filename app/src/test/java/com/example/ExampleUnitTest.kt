@@ -130,4 +130,20 @@ class ExampleUnitTest {
         val customized = defaults.copy(mtu = 1420)
         assertFalse(customized.isSmartAuto)
     }
+
+    @Test
+    fun allProtocolModes_useOnlyValidPsiphonProtocols() {
+        val valid = com.example.vpn.PulseVpnService.VALID_TUNNEL_PROTOCOLS
+        for (mode in com.example.data.ProtocolMode.entries) {
+            for (proto in mode.protocols) {
+                assertTrue(
+                    "Invalid protocol '$proto' in ProtocolMode.${mode.name}",
+                    proto in valid,
+                )
+            }
+        }
+        assertEquals(listOf("QUIC-OSSH"), com.example.data.ProtocolMode.QUIC_UDP.protocols)
+        assertEquals(listOf("TLS-OSSH"), com.example.data.ProtocolMode.TLS_STEALTH.protocols)
+        assertFalse(com.example.data.ProtocolMode.QUIC_UDP.protocols.contains("QUICv1"))
+    }
 }

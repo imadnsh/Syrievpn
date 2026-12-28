@@ -148,10 +148,12 @@ class VpnSettingsRepository(private val context: Context) {
 
     suspend fun applyGameBoostPreset(game: GameProfile, bestServerId: String?, bestRegion: String) {
         context.vpnPrefsDataStore.edit { prefs ->
-            prefs[Keys.PROTOCOL_MODE] = ProtocolMode.QUIC_UDP.name
-            prefs[Keys.SPEED_PROFILE] = SpeedProfile.LOW_LATENCY.name
+            // AUTO_TURBO races QUIC-OSSH + OSSH + TLS-OSSH + SHADOWSOCKS-OSSH so games
+            // never fail with "invalid tunnel protocol" or get stuck if an ISP throttles QUIC UDP.
+            prefs[Keys.PROTOCOL_MODE] = ProtocolMode.AUTO_TURBO.name
+            prefs[Keys.SPEED_PROFILE] = SpeedProfile.MAX_THROUGHPUT.name
             prefs[Keys.WORKER_POOL_SIZE] = 12
-            prefs[Keys.TUNNEL_POOL_SIZE] = 1 // Lowest jitter single path for gaming!
+            prefs[Keys.TUNNEL_POOL_SIZE] = 2 // 2x pool balanced speed + stability
             prefs[Keys.MTU] = game.recommendedMtu.coerceIn(1280, 1500)
             prefs[Keys.ENABLE_DNS_CACHE] = true
             prefs[Keys.GAME_UDP_DIRECT_RELAY] = true

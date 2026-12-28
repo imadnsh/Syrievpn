@@ -173,7 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.applyGameBoostPreset(game, best?.serverId, targetRegion)
             TunnelStateHolder.addLog(
                 "GAME",
-                "Boost preset applied for ${game.name}: QUIC/UDP + ordered DSCP EF + MTU ${game.recommendedMtu} + Region $targetRegion",
+                "Boost preset applied for ${game.name}: AUTO_TURBO + ordered DSCP EF UDP + MTU ${game.recommendedMtu} + Region $targetRegion",
             )
             val status = TunnelStateHolder.metrics.value.status
             if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
