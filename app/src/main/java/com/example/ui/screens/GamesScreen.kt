@@ -183,7 +183,7 @@ fun GamesScreen(
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Ordered FIFO UDP-over-UDP + 120s NAT keepalive for PUBG/Wild Rift • ${state.metrics.activeUdpFlows} active flow(s)",
+                                text = "Zero-leak guard: ONLY game ports use direct UDP (QUIC/443, STUN & IPv6 sealed) • ${state.metrics.activeUdpFlows} flow(s)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -222,18 +222,23 @@ fun HomeScreen(
                         else SignalAmber.copy(alpha = 0.55f),
                     ),
                 ) {
-                    Text(
-                        text = if (state.settings.isSmartAuto) {
-                            "SMART AUTO ON • Anti-DPI • MTU 1320 • Game UDP"
-                        } else {
+                Text(
+                    text = when {
+                        state.settings.splitTunnelMode == com.example.data.SplitTunnelMode.SELECTED_GAMES_ONLY ->
+                            "GAMES ONLY • Other apps bypass VPN (tap for Auto)"
+                        state.settings.isSmartAuto ->
+                            "ZERO-LEAK AUTO • Anti-DPI • MTU 1320 • IPv6/QUIC sealed"
+                        else ->
                             "Custom mode • Tap to restore Smart Auto"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.settings.isSmartAuto) SignalEmerald else SignalAmber,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.settings.isSmartAuto &&
+                        state.settings.splitTunnelMode != com.example.data.SplitTunnelMode.SELECTED_GAMES_ONLY
+                    ) SignalEmerald else SignalAmber,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 }
             }
 

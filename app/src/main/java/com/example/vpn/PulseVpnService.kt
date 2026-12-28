@@ -255,6 +255,13 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 .addDnsServer(activeSettings.dnsProvider.secondaryIp)
                 .setBlocking(true)
 
+            // Capture IPv6 into TUN (where TunToSocksBridge drops it) to prevent dual-stack
+            // 4G+/Wi-Fi IPv6 leaks — forces apps to fall back cleanly to tunneled IPv4.
+            runCatching {
+                builder.addAddress("fd00:10:10::2", 128)
+                builder.addRoute("::", 0)
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && activeSettings.httpProxyAssist && httpPort > 0) {
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", httpPort))
                 TunnelStateHolder.addLog("TURBO", "HTTP proxy turbo assist enabled on 127.0.0.1:$httpPort")

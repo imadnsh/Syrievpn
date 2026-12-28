@@ -195,6 +195,7 @@ data class VpnSettings(
         get() = selectedRegion.isBlank() &&
             pinnedServerId.isBlank() &&
             protocolMode == ProtocolMode.AUTO_TURBO &&
+            splitTunnelMode == SplitTunnelMode.FULL_DEVICE &&
             mtu == 1320 &&
             tunnelPoolSize == 2 &&
             enableDnsCache &&

@@ -90,6 +90,22 @@ class TunToSocksBridge(
                 port in 5000..5500 ||   // Wild Rift real-time combat UDP
                 port in 5222..5223 ||   // Wild Rift chat/session signaling
                 port == 8080            // Wild Rift alternate relay
+
+        /**
+         * Zero-leak guard: NEVER bypass the VPN tunnel for QUIC/HTTP3 (UDP 443/80),
+         * DNS (53), NTP (123), or WebRTC/STUN (3478, 5349, 19302..19309).
+         * Dropping those UDP packets forces browsers and apps like ChatGPT to fall back
+         * cleanly to encrypted TCP inside the Psiphon tunnel with 0% IP leak.
+         */
+        fun shouldBypassUdpForGame(dstPort: Int, allowGameUdpBypass: Boolean): Boolean {
+            if (!allowGameUdpBypass) return false
+            if (dstPort == 53 || dstPort == 80 || dstPort == 123 || dstPort == 443 ||
+                dstPort == 3478 || dstPort == 5349 || dstPort in 19302..19309
+            ) {
+                return false
+            }
+            return isPriorityGamePort(dstPort)
+        }
     }
 
     private data class FlowKey(
@@ -230,8 +246,10 @@ class TunToSocksBridge(
             return
         }
 
-        // Real-time Gaming UDP fast-path: ordered FIFO UDP-over-UDP with DSCP EF QoS (0xB8)
-        if (gameUdpDirectRelay && protectUdpSocket != null && dstPort != 53) {
+        // Zero-leak guard: ONLY strict priority game UDP ports may bypass via protected socket.
+        // QUIC/443, HTTP/80, WebRTC/STUN, and all other non-game UDP are dropped so apps
+        // (ChatGPT, Chrome, YouTube, etc.) stay 100% locked inside the encrypted TCP tunnel.
+        if (protectUdpSocket != null && shouldBypassUdpForGame(dstPort, gameUdpDirectRelay)) {
             val payload = packet.copyOfRange(payloadOffset, payloadOffset + payloadLen)
             val key = FlowKey(srcIp, srcPort, dstIp, dstPort)
             val session = getOrCreateUdpSession(key) ?: return

@@ -160,8 +160,9 @@ class VpnSettingsRepository(private val context: Context) {
             prefs[Keys.ACTIVE_GAME_NAME] = game.name
             prefs[Keys.SELECTED_REGION] = bestRegion
             prefs[Keys.PINNED_SERVER_ID] = bestServerId ?: ""
+            // Keep FULL_DEVICE split tunnel so browsers, ChatGPT, and all other apps
+            // stay 100% protected inside the VPN (user can still pick Games Only manually).
             if (game.installedPackage != null) {
-                prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.SELECTED_GAMES_ONLY.name
                 val current = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet()
                 prefs[Keys.SELECTED_GAME_PACKAGES] = current + game.installedPackage
             }

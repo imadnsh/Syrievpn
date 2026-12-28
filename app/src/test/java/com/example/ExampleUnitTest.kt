@@ -146,4 +146,22 @@ class ExampleUnitTest {
         assertEquals(listOf("TLS-OSSH"), com.example.data.ProtocolMode.TLS_STEALTH.protocols)
         assertFalse(com.example.data.ProtocolMode.QUIC_UDP.protocols.contains("QUICv1"))
     }
+
+    @Test
+    fun zeroLeakUdpGuard_blocksQuicStunAndAllowsOnlyGamePorts() {
+        // Must NEVER leak browsers, ChatGPT (QUIC/443), DNS, NTP, or WebRTC/STUN
+        val blockedPorts = listOf(53, 80, 123, 443, 3478, 5349, 19302, 19305, 19309, 49152)
+        for (port in blockedPorts) {
+            assertFalse(
+                "Port $port must NEVER bypass VPN tunnel",
+                com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(port, allowGameUdpBypass = true),
+            )
+        }
+
+        // Priority game ports bypass ONLY when toggle is ON
+        assertTrue(com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(10012, allowGameUdpBypass = true))
+        assertTrue(com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(5000, allowGameUdpBypass = true))
+        assertFalse(com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(10012, allowGameUdpBypass = false))
+        assertFalse(com.example.vpn.TunToSocksBridge.shouldBypassUdpForGame(5000, allowGameUdpBypass = false))
+    }
 }
