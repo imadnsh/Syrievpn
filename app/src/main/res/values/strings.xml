@@ -28,4 +28,6 @@
     <string name="cd_open_speed">Open speed test</string>
     <string name="cd_widget_status">VPN protection status</string>
     <string name="widget_description">One-tap PulseVPN quick connect and live server status widget.</string>
+    <string name="qs_tile_label">PulseVPN</string>
+    <string name="qs_tile_subtitle_off">Tap to connect</string>
 </resources>

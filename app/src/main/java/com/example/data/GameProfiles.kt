@@ -40,7 +40,7 @@ object GameCatalog {
             recommendedMtu = 1320,
             isFavorite = true,
             serverRegions = listOf("BE", "NL", "DE", "GB", "SG"),
-            tuningNote = "BE/AMS gave 124ms & 19ms jitter from Syria • Ordered FIFO DSCP EF UDP",
+            tuningNote = "Single-IP 1x lock • BE/AMS 124ms • Optional direct UDP toggle available",
         ),
         GameProfile(
             id = "wildrift",
@@ -56,7 +56,7 @@ object GameCatalog {
             recommendedMtu = 1320,
             isFavorite = true,
             serverRegions = listOf("BE", "NL", "DE", "FR", "GB"),
-            tuningNote = "120s NAT keepalive + zero-reorder UDP • BE/AMS optimal from Syria",
+            tuningNote = "Single-IP 1x lock + Zero-Leak UDP OFF (prevents SY leak & Riot 100013)",
         ),
         GameProfile(
             id = "codm",

@@ -375,6 +375,7 @@ private fun TabContent(
                 onToggleSimShield = { viewModel.setSimShieldEnabled(it) },
                 onApplySmartAuto = { viewModel.applySyriaSmartAuto() },
                 onPinWidget = { viewModel.requestPinWidget() },
+                onAddQuickTile = { onResult -> viewModel.requestAddQuickSettingsTile(onResult) },
                 onClearLogs = { viewModel.clearLogs() },
             )
         }

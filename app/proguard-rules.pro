@@ -8,9 +8,10 @@
 -keep class psi.** { *; }
 -keep interface psi.** { *; }
 
-# Keep native callback implementations in PulseVpnService
+# Keep native callback implementations in PulseVpnService and Quick Settings tile
 -keep class com.example.vpn.PulseVpnService { *; }
 -keep class com.example.vpn.PulseVpnService$* { *; }
+-keep class com.example.vpn.PulseVpnTileService { *; }
 
 # Keep Home Screen Widget receiver and Data models
 -keep class com.example.widget.PulseVpnWidgetProvider { *; }

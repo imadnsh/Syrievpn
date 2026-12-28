@@ -80,7 +80,7 @@ class VpnSettingsRepository(private val context: Context) {
             loadBalanceFailover = prefs[Keys.LOAD_BALANCE_FAILOVER] ?: true,
             mtu = (prefs[Keys.MTU] ?: 1320).coerceIn(1280, 1500),
             enableDnsCache = prefs[Keys.ENABLE_DNS_CACHE] ?: true,
-            gameUdpDirectRelay = prefs[Keys.GAME_UDP_DIRECT_RELAY] ?: true,
+            gameUdpDirectRelay = prefs[Keys.GAME_UDP_DIRECT_RELAY] ?: false,
             splitTunnelMode = splitMode,
             selectedGamePackages = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet(),
             activeGameName = prefs[Keys.ACTIVE_GAME_NAME] ?: "",
@@ -180,20 +180,23 @@ class VpnSettingsRepository(private val context: Context) {
 
     suspend fun applyGameBoostPreset(game: GameProfile, bestServerId: String?, bestRegion: String) {
         context.vpnPrefsDataStore.edit { prefs ->
-            // AUTO_TURBO races QUIC-OSSH + OSSH + TLS-OSSH + SHADOWSOCKS-OSSH so games
-            // never fail with "invalid tunnel protocol" or get stuck if an ISP throttles QUIC UDP.
+            // AUTO_TURBO races valid Psiphon protocols without failing on unsupported names.
+            // SINGLE (1x tunnel) guarantees Login + Lobby + Gateway share ONE identical EU exit IP
+            // (prevents Riot Wild Rift Error 100013 caused by mid-session IP switching).
             prefs[Keys.PROTOCOL_MODE] = ProtocolMode.AUTO_TURBO.name
-            prefs[Keys.SPEED_PROFILE] = SpeedProfile.MAX_THROUGHPUT.name
-            prefs[Keys.WORKER_POOL_SIZE] = 12
-            prefs[Keys.TUNNEL_POOL_SIZE] = 2 // 2x pool balanced speed + stability
+            prefs[Keys.SPEED_PROFILE] = SpeedProfile.LOW_LATENCY.name
+            prefs[Keys.WORKER_POOL_SIZE] = 10
+            prefs[Keys.TUNNEL_POOL_SIZE] = 1
+            prefs[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.SINGLE.name
             prefs[Keys.MTU] = game.recommendedMtu.coerceIn(1280, 1500)
             prefs[Keys.ENABLE_DNS_CACHE] = true
-            prefs[Keys.GAME_UDP_DIRECT_RELAY] = true
+            // Disable direct UDP bypass for geo-blocked games (especially Wild Rift) so real
+            // Syrian IP is NEVER leaked to game matchmaking/gateway servers.
+            prefs[Keys.GAME_UDP_DIRECT_RELAY] = false
             prefs[Keys.ACTIVE_GAME_NAME] = game.name
             prefs[Keys.SELECTED_REGION] = bestRegion
             prefs[Keys.PINNED_SERVER_ID] = bestServerId ?: ""
-            // Keep FULL_DEVICE split tunnel so browsers, ChatGPT, and all other apps
-            // stay 100% protected inside the VPN (user can still pick Games Only manually).
+            // Keep FULL_DEVICE split tunnel so all apps stay protected inside the VPN.
             if (game.installedPackage != null) {
                 val current = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet()
                 prefs[Keys.SELECTED_GAME_PACKAGES] = current + game.installedPackage
@@ -249,7 +252,7 @@ class VpnSettingsRepository(private val context: Context) {
             prefs[Keys.LOAD_BALANCE_FAILOVER] = true
             prefs[Keys.MTU] = 1320
             prefs[Keys.ENABLE_DNS_CACHE] = true
-            prefs[Keys.GAME_UDP_DIRECT_RELAY] = true
+            prefs[Keys.GAME_UDP_DIRECT_RELAY] = false
             prefs[Keys.ACTIVE_GAME_NAME] = ""
             prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.FULL_DEVICE.name
             prefs[Keys.ONLY_CLEAN_ENTRIES] = true

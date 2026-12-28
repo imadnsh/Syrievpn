@@ -174,7 +174,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.applyGameBoostPreset(game, best?.serverId, targetRegion)
             TunnelStateHolder.addLog(
                 "GAME",
-                "Boost preset applied for ${game.name}: AUTO_TURBO + ordered DSCP EF UDP + MTU ${game.recommendedMtu} + Region $targetRegion",
+                "Boost preset applied for ${game.name}: Single-IP 1x + Zero-Leak UDP OFF + MTU ${game.recommendedMtu} + Region $targetRegion",
             )
             val status = TunnelStateHolder.metrics.value.status
             if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
@@ -351,6 +351,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             false
+        }
+    }
+
+    fun requestAddQuickSettingsTile(onResult: (String) -> Unit) {
+        val ctx = getApplication<Application>()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val sbm = ctx.getSystemService(android.app.StatusBarManager::class.java)
+            if (sbm == null) {
+                onResult("Pull down Quick Settings → Edit (pencil) → add PulseVPN")
+                return
+            }
+            val component = android.content.ComponentName(ctx, com.example.vpn.PulseVpnTileService::class.java)
+            val icon = android.graphics.drawable.Icon.createWithResource(ctx, com.example.R.drawable.ic_qs_vpn_on)
+            runCatching {
+                sbm.requestAddTileService(
+                    component,
+                    ctx.getString(com.example.R.string.qs_tile_label),
+                    icon,
+                    ctx.mainExecutor,
+                ) { resultCode ->
+                    val msg = when (resultCode) {
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                            "PulseVPN added to Quick Settings panel!"
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                            "PulseVPN tile is already in your panel"
+                        else ->
+                            "Pull down Quick Settings → Edit (pencil) → add PulseVPN"
+                    }
+                    onResult(msg)
+                }
+            }.onFailure {
+                onResult("Pull down Quick Settings → Edit (pencil) → add PulseVPN")
+            }
+        } else {
+            onResult("Pull down Quick Settings → Edit (pencil) → add PulseVPN")
         }
     }
 

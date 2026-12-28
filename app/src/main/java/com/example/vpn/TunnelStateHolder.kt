@@ -317,6 +317,7 @@ object TunnelStateHolder {
     private fun notifyWidget() {
         appContext?.let { ctx ->
             runCatching { PulseVpnWidgetProvider.updateAll(ctx) }
+            runCatching { PulseVpnTileService.requestUpdate(ctx) }
         }
     }
 }

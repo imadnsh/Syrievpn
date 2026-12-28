@@ -151,51 +151,64 @@ fun GamesScreen(
 
             // Native UDP-over-UDP Fast-Path Card
             item {
+                val udpOn = state.settings.gameUdpDirectRelay
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(
                         1.dp,
-                        if (state.settings.gameUdpDirectRelay) PulseCyan.copy(alpha = 0.5f)
-                        else MaterialTheme.colorScheme.outlineVariant,
+                        if (udpOn) SignalAmber.copy(alpha = 0.7f)
+                        else SignalEmerald.copy(alpha = 0.45f),
                     ),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bolt,
-                                    contentDescription = null,
-                                    tint = PulseCyan,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = if (udpOn) SignalAmber else SignalEmerald,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Direct Gaming UDP (Optional)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Direct Gaming UDP (DSCP EF)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    text = if (udpOn) {
+                                        "WARNING: Game UDP bypasses VPN and exposes your real IP (causes Wild Rift 100013!). Active flows: ${state.metrics.activeUdpFlows}"
+                                    } else {
+                                        "OFF (Zero-Leak): 100% hidden IP for Wild Rift & ChatGPT • Boost locks Single-IP 1x tunnel"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (udpOn) SignalAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Zero-leak guard: ONLY game ports use direct UDP (QUIC/443, STUN & IPv6 sealed) • ${state.metrics.activeUdpFlows} flow(s)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Switch(
+                                checked = udpOn,
+                                onCheckedChange = onToggleUdpRelay,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = SignalAmber,
+                                ),
+                                modifier = Modifier.testTag("toggle_game_udp"),
                             )
                         }
-                        Switch(
-                            checked = state.settings.gameUdpDirectRelay,
-                            onCheckedChange = onToggleUdpRelay,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = PulseCyan,
-                            ),
-                            modifier = Modifier.testTag("toggle_game_udp"),
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Note: Psiphon SOCKS5 is TCP-only. If Wild Rift still shows 100013 after Single-IP Boost + UDP OFF, try another region (DE/NL/FR) or Airplane Mode + Wi-Fi; live in-match UDP requires a UDP-capable VPN (WireGuard/WARP).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

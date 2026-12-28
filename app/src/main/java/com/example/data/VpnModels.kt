@@ -239,7 +239,7 @@ data class VpnSettings(
     val loadBalanceFailover: Boolean = true, // Retries stalled TCP flows across healthy pool tunnels
     val mtu: Int = 1320, // Syria Telecom PPPoE & Syriatel/MTN 4G safe MTU (prevents fragmentation)
     val enableDnsCache: Boolean = true,
-    val gameUdpDirectRelay: Boolean = true, // Ordered FIFO UDP-over-UDP (DSCP EF 0xB8) for PUBG Mobile & Wild Rift
+    val gameUdpDirectRelay: Boolean = false, // OFF by default (Zero-Leak: prevents Syrian IP leak to Wild Rift/geo-blocked games)
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.FULL_DEVICE,
     val selectedGamePackages: Set<String> = emptySet(),
     val activeGameName: String = "",
@@ -261,7 +261,7 @@ data class VpnSettings(
             loadBalanceMode == LoadBalanceMode.BALANCED &&
             loadBalanceFailover &&
             enableDnsCache &&
-            gameUdpDirectRelay &&
+            !gameUdpDirectRelay &&
             onlyCleanEntries &&
             autoReconnect
 }
