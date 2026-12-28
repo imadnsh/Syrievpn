@@ -339,4 +339,55 @@ class ExampleUnitTest {
         assertEquals(70, protectedWithSim) // honest: never 100 while physical SIM is present
         assertEquals(100, airplaneWifiNoSim)
     }
+
+    @Test
+    fun quickSettingsTile_mapsStatesAndClickActionsWithoutUnavailableLock() {
+        // Must remain clickable (STATE_ACTIVE) during CONNECTING/RECONNECTING so user can cancel
+        assertEquals(
+            android.service.quicksettings.Tile.STATE_ACTIVE,
+            com.example.vpn.QuickTilePolicy.tileStateFor(com.example.data.TunnelStatus.CONNECTED),
+        )
+        assertEquals(
+            android.service.quicksettings.Tile.STATE_ACTIVE,
+            com.example.vpn.QuickTilePolicy.tileStateFor(com.example.data.TunnelStatus.CONNECTING),
+        )
+        assertEquals(
+            android.service.quicksettings.Tile.STATE_ACTIVE,
+            com.example.vpn.QuickTilePolicy.tileStateFor(com.example.data.TunnelStatus.RECONNECTING),
+        )
+        assertEquals(
+            android.service.quicksettings.Tile.STATE_INACTIVE,
+            com.example.vpn.QuickTilePolicy.tileStateFor(com.example.data.TunnelStatus.DISCONNECTED),
+        )
+        assertEquals(
+            android.service.quicksettings.Tile.STATE_INACTIVE,
+            com.example.vpn.QuickTilePolicy.tileStateFor(com.example.data.TunnelStatus.ERROR),
+        )
+
+        // Clicks toggle immediately
+        assertEquals(
+            com.example.vpn.QuickTileClickAction.CONNECT,
+            com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.DISCONNECTED),
+        )
+        assertEquals(
+            com.example.vpn.QuickTileClickAction.CONNECT,
+            com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.ERROR),
+        )
+        assertEquals(
+            com.example.vpn.QuickTileClickAction.DISCONNECT,
+            com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.CONNECTED),
+        )
+        assertEquals(
+            com.example.vpn.QuickTileClickAction.DISCONNECT,
+            com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.CONNECTING),
+        )
+        assertEquals(
+            com.example.vpn.QuickTileClickAction.DISCONNECT,
+            com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.RECONNECTING),
+        )
+        assertEquals(
+            com.example.vpn.QuickTileClickAction.IGNORE,
+            com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.STOPPING),
+        )
+    }
 }

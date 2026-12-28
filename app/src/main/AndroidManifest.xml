@@ -61,6 +61,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".vpn.VpnConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".vpn.PulseVpnService"
             android:exported="false"
@@ -86,6 +94,9 @@
             <meta-data
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
+            <meta-data
+                android:name="android.service.quicksettings.TILE_CATEGORY"
+                android:value="android.service.quicksettings.CATEGORY_CONNECTIVITY" />
         </service>
 
         <receiver

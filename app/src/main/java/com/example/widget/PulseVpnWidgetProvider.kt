@@ -133,14 +133,12 @@ class PulseVpnWidgetProvider : AppWidgetProvider() {
                 TunnelStatus.DISCONNECTED, TunnelStatus.ERROR -> {
                     val prepareIntent = VpnService.prepare(context)
                     if (prepareIntent != null) {
-                        // VPN consent needed — open app and auto-trigger consent flow
-                        val launch = Intent(context, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            putExtra(EXTRA_AUTO_CONNECT, true)
-                        }
-                        context.startActivity(launch)
+                        context.startActivity(com.example.vpn.VpnConsentActivity.createLaunchIntent(context))
                     } else {
-                        PulseVpnService.startConnect(context)
+                        val startedDirect = runCatching { PulseVpnService.startConnect(context) }.isSuccess
+                        if (!startedDirect) {
+                            context.startActivity(com.example.vpn.VpnConsentActivity.createLaunchIntent(context))
+                        }
                     }
                 }
             }

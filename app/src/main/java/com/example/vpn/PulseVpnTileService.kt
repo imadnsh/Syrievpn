@@ -3,18 +3,15 @@ package com.example.vpn
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
-import com.example.MainActivity
 import com.example.R
 import com.example.data.PsiphonConstants
 import com.example.data.TunnelStatus
-import com.example.widget.PulseVpnWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,9 +20,43 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+internal enum class QuickTileClickAction {
+    CONNECT,
+    DISCONNECT,
+    IGNORE,
+}
+
+internal object QuickTilePolicy {
+    fun actionForClick(status: TunnelStatus): QuickTileClickAction = when (status) {
+        TunnelStatus.CONNECTED,
+        TunnelStatus.CONNECTING,
+        TunnelStatus.RECONNECTING,
+        -> QuickTileClickAction.DISCONNECT
+        TunnelStatus.STOPPING -> QuickTileClickAction.IGNORE
+        TunnelStatus.DISCONNECTED,
+        TunnelStatus.ERROR,
+        -> QuickTileClickAction.CONNECT
+    }
+
+    /**
+     * Never return Tile.STATE_UNAVAILABLE during CONNECTING/RECONNECTING because Android
+     * disables clicks on STATE_UNAVAILABLE tiles, preventing one-tap cancel/disconnect.
+     */
+    fun tileStateFor(status: TunnelStatus): Int = when (status) {
+        TunnelStatus.CONNECTED,
+        TunnelStatus.CONNECTING,
+        TunnelStatus.RECONNECTING,
+        -> Tile.STATE_ACTIVE
+        TunnelStatus.STOPPING,
+        TunnelStatus.DISCONNECTED,
+        TunnelStatus.ERROR,
+        -> Tile.STATE_INACTIVE
+    }
+}
+
 /**
- * Native Android Quick Settings (notification shade) toggle tile for PulseVPN.
- * Lets the user connect/disconnect in one tap directly from the top panel on Android 7+.
+ * Native Android Quick Settings (notification shade) instant toggle tile for PulseVPN.
+ * Tapping connects or disconnects directly in the background without opening the app UI.
  */
 @RequiresApi(Build.VERSION_CODES.N)
 class PulseVpnTileService : TileService() {
@@ -54,34 +85,40 @@ class PulseVpnTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val status = TunnelStateHolder.metrics.value.status
-        when (status) {
-            TunnelStatus.CONNECTED,
-            TunnelStatus.CONNECTING,
-            TunnelStatus.RECONNECTING,
-            -> {
+        when (QuickTilePolicy.actionForClick(status)) {
+            QuickTileClickAction.DISCONNECT -> {
                 PulseVpnService.sendDisconnect(applicationContext)
                 refreshTile(overrideStatus = TunnelStatus.STOPPING)
             }
-            TunnelStatus.STOPPING -> Unit
-            TunnelStatus.DISCONNECTED,
-            TunnelStatus.ERROR,
-            -> {
+            QuickTileClickAction.IGNORE -> Unit
+            QuickTileClickAction.CONNECT -> {
                 val prepareIntent = VpnService.prepare(applicationContext)
                 if (prepareIntent == null) {
-                    PulseVpnService.startConnect(applicationContext)
-                    refreshTile(overrideStatus = TunnelStatus.CONNECTING)
+                    val startedDirect = runCatching {
+                        PulseVpnService.startConnect(applicationContext)
+                    }.isSuccess
+                    if (startedDirect) {
+                        refreshTile(overrideStatus = TunnelStatus.CONNECTING)
+                    } else {
+                        launchConsentDialogAfterUnlockIfNeeded()
+                    }
                 } else {
-                    openAppForConsent()
+                    launchConsentDialogAfterUnlockIfNeeded()
                 }
             }
         }
     }
 
-    private fun openAppForConsent() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(PulseVpnWidgetProvider.EXTRA_AUTO_CONNECT, true)
+    private fun launchConsentDialogAfterUnlockIfNeeded() {
+        if (isLocked) {
+            unlockAndRun { launchTransparentConsent() }
+        } else {
+            launchTransparentConsent()
         }
+    }
+
+    private fun launchTransparentConsent() {
+        val intent = VpnConsentActivity.createLaunchIntent(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val pending = PendingIntent.getActivity(
                 this,
@@ -104,42 +141,48 @@ class PulseVpnTileService : TileService() {
         val regionLabel = if (regionCode.isNotBlank() && regionCode != "AUTO") {
             PsiphonConstants.regionName(regionCode)
         } else {
-            "Protected"
+            getString(R.string.vpn_status_connected)
         }
 
-        tile.label = getString(R.string.qs_tile_label)
+        val label = getString(R.string.qs_tile_label)
+        tile.label = label
+        tile.state = QuickTilePolicy.tileStateFor(status)
+
         when (status) {
             TunnelStatus.CONNECTED -> {
-                tile.state = Tile.STATE_ACTIVE
                 tile.icon = Icon.createWithResource(this, R.drawable.ic_qs_vpn_on)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     tile.subtitle = regionLabel
                 }
+                tile.contentDescription = "$label • $regionLabel"
             }
             TunnelStatus.CONNECTING,
             TunnelStatus.RECONNECTING,
             -> {
-                tile.state = Tile.STATE_UNAVAILABLE
-                tile.icon = Icon.createWithResource(this, R.drawable.ic_qs_vpn_off)
+                tile.icon = Icon.createWithResource(this, R.drawable.ic_qs_vpn_on)
+                val connectingText = getString(R.string.vpn_status_connecting)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.vpn_status_connecting)
+                    tile.subtitle = connectingText
                 }
+                tile.contentDescription = "$label • $connectingText"
             }
             TunnelStatus.STOPPING -> {
-                tile.state = Tile.STATE_UNAVAILABLE
                 tile.icon = Icon.createWithResource(this, R.drawable.ic_qs_vpn_off)
+                val stoppingText = getString(R.string.vpn_status_stopping)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.vpn_status_stopping)
+                    tile.subtitle = stoppingText
                 }
+                tile.contentDescription = "$label • $stoppingText"
             }
             TunnelStatus.DISCONNECTED,
             TunnelStatus.ERROR,
             -> {
-                tile.state = Tile.STATE_INACTIVE
                 tile.icon = Icon.createWithResource(this, R.drawable.ic_qs_vpn_off)
+                val offText = getString(R.string.qs_tile_subtitle_off)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.qs_tile_subtitle_off)
+                    tile.subtitle = offText
                 }
+                tile.contentDescription = "$label • $offText"
             }
         }
         runCatching { tile.updateTile() }

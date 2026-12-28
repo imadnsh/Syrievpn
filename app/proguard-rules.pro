@@ -12,6 +12,7 @@
 -keep class com.example.vpn.PulseVpnService { *; }
 -keep class com.example.vpn.PulseVpnService$* { *; }
 -keep class com.example.vpn.PulseVpnTileService { *; }
+-keep class com.example.vpn.VpnConsentActivity { *; }
 
 # Keep Home Screen Widget receiver and Data models
 -keep class com.example.widget.PulseVpnWidgetProvider { *; }

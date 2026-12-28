@@ -99,7 +99,12 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             val intent = Intent(context, PulseVpnService::class.java).apply {
                 action = ACTION_DISCONNECT
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+                runCatching { context.stopService(Intent(context, PulseVpnService::class.java)) }
+                TunnelStateHolder.setStatus(TunnelStatus.DISCONNECTED)
+            }
         }
 
         fun sendReconnect(context: Context) {
