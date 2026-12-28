@@ -196,7 +196,8 @@ class VpnSettingsRepository(private val context: Context) {
             prefs[Keys.ACTIVE_GAME_NAME] = game.name
             prefs[Keys.SELECTED_REGION] = bestRegion
             prefs[Keys.PINNED_SERVER_ID] = bestServerId ?: ""
-            // Keep FULL_DEVICE split tunnel so all apps stay protected inside the VPN.
+            // Keep FULL_DEVICE split tunnel so all apps (and Google Play auth) stay protected inside the VPN.
+            prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.FULL_DEVICE.name
             if (game.installedPackage != null) {
                 val current = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet()
                 prefs[Keys.SELECTED_GAME_PACKAGES] = current + game.installedPackage

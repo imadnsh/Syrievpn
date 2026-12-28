@@ -35,10 +35,13 @@ object TunnelStateHolder {
     private val peakTcpFlows = AtomicInteger(0)
     private val failoverCount = AtomicInteger(0)
     private val consecutiveFailures = AtomicInteger(0)
+    private val meterLock = Any()
     @Volatile private var appContext: Context? = null
-    private var lastBytesSent = 0L
-    private var lastBytesReceived = 0L
-    private var lastSampleTimeMs = 0L
+    private var sessionBytesSent = 0L
+    private var sessionBytesReceived = 0L
+    private var windowBytesSent = 0L
+    private var windowBytesReceived = 0L
+    private var lastWindowTickMs = 0L
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -46,17 +49,25 @@ object TunnelStateHolder {
 
     fun setStatus(status: TunnelStatus, error: String = "") {
         val now = System.currentTimeMillis()
+        val resetSession = status == TunnelStatus.DISCONNECTED ||
+            status == TunnelStatus.ERROR ||
+            status == TunnelStatus.CONNECTING
+        if (resetSession) {
+            synchronized(meterLock) {
+                sessionBytesSent = 0L
+                sessionBytesReceived = 0L
+                windowBytesSent = 0L
+                windowBytesReceived = 0L
+                lastWindowTickMs = 0L
+            }
+        }
         _metrics.update { current ->
             val connectedSince = when {
                 status == TunnelStatus.CONNECTED && current.connectedSinceMs == 0L -> now
                 status == TunnelStatus.DISCONNECTED || status == TunnelStatus.ERROR -> 0L
                 else -> current.connectedSinceMs
             }
-            val resetSession = status == TunnelStatus.DISCONNECTED || status == TunnelStatus.ERROR
-            if (resetSession) {
-                lastBytesSent = 0L
-                lastBytesReceived = 0L
-                lastSampleTimeMs = 0L
+            if (status == TunnelStatus.DISCONNECTED || status == TunnelStatus.ERROR) {
                 dnsCacheHits.set(0L)
                 adsBlockedCount.set(0L)
                 carrierLeaksBlocked.set(0L)
@@ -66,13 +77,16 @@ object TunnelStateHolder {
                 failoverCount.set(0)
                 consecutiveFailures.set(0)
             } else if (status == TunnelStatus.CONNECTING) {
+                dnsCacheHits.set(0L)
+                adsBlockedCount.set(0L)
+                carrierLeaksBlocked.set(0L)
                 retriedTcpFlows.set(0L)
                 failedTcpFlows.set(0L)
                 peakTcpFlows.set(0)
                 failoverCount.set(0)
                 consecutiveFailures.set(0)
             }
-            val activeTunnels = if (resetSession || status == TunnelStatus.CONNECTING) 0 else current.activeTunnelCount
+            val activeTunnels = if (resetSession) 0 else current.activeTunnelCount
             val nextHealth = LoadBalancePolicy.computePoolHealth(
                 isConnected = status == TunnelStatus.CONNECTED,
                 targetTunnels = current.targetTunnelCount,
@@ -87,17 +101,17 @@ object TunnelStateHolder {
                 upBytesPerSec = if (status == TunnelStatus.CONNECTED) current.upBytesPerSec else 0L,
                 localSocksPort = if (resetSession) 0 else current.localSocksPort,
                 localHttpPort = if (resetSession) 0 else current.localHttpPort,
-                samples = if (status == TunnelStatus.DISCONNECTED) emptyList() else current.samples,
-                peakDownBytesPerSec = if (status == TunnelStatus.DISCONNECTED) 0L else current.peakDownBytesPerSec,
-                peakUpBytesPerSec = if (status == TunnelStatus.DISCONNECTED) 0L else current.peakUpBytesPerSec,
-                dnsCacheHits = if (status == TunnelStatus.DISCONNECTED) 0L else dnsCacheHits.get(),
-                bytesSent = if (status == TunnelStatus.CONNECTING) 0L else current.bytesSent,
-                bytesReceived = if (status == TunnelStatus.CONNECTING) 0L else current.bytesReceived,
-                exitIp = if (status == TunnelStatus.DISCONNECTED || status == TunnelStatus.CONNECTING) "" else current.exitIp,
-                activeServerLabel = if (status == TunnelStatus.DISCONNECTED) "" else current.activeServerLabel,
+                samples = if (resetSession) emptyList() else current.samples,
+                peakDownBytesPerSec = if (resetSession) 0L else current.peakDownBytesPerSec,
+                peakUpBytesPerSec = if (resetSession) 0L else current.peakUpBytesPerSec,
+                dnsCacheHits = if (resetSession) 0L else dnsCacheHits.get(),
+                bytesSent = if (resetSession) 0L else current.bytesSent,
+                bytesReceived = if (resetSession) 0L else current.bytesReceived,
+                exitIp = if (resetSession) "" else current.exitIp,
+                activeServerLabel = if (status == TunnelStatus.DISCONNECTED || status == TunnelStatus.ERROR) "" else current.activeServerLabel,
                 activeTunnelCount = activeTunnels,
-                activeTcpFlows = if (resetSession) 0 else current.activeTcpFlows,
-                peakTcpFlows = if (resetSession || status == TunnelStatus.CONNECTING) 0 else peakTcpFlows.get(),
+                activeTcpFlows = if (status == TunnelStatus.DISCONNECTED || status == TunnelStatus.ERROR) 0 else current.activeTcpFlows,
+                peakTcpFlows = if (resetSession) 0 else peakTcpFlows.get(),
                 retriedTcpFlows = retriedTcpFlows.get(),
                 failedTcpFlows = failedTcpFlows.get(),
                 failoverCount = failoverCount.get(),
@@ -272,28 +286,102 @@ object TunnelStateHolder {
         _airResults.value = results
     }
 
-    fun recordBytesTransferred(sent: Long, received: Long) {
-        val now = System.currentTimeMillis()
-        val elapsedMs = if (lastSampleTimeMs > 0L) (now - lastSampleTimeMs).coerceAtLeast(100L) else 1000L
-        val deltaSent = if (lastBytesSent > 0L && sent >= lastBytesSent) sent - lastBytesSent else 0L
-        val deltaRecv = if (lastBytesReceived > 0L && received >= lastBytesReceived) received - lastBytesReceived else 0L
+    data class BandwidthSnapshot(
+        val totalSent: Long,
+        val totalReceived: Long,
+        val downBytesPerSec: Long,
+        val upBytesPerSec: Long,
+    )
 
-        val upRate = if (lastSampleTimeMs > 0L) (deltaSent * 1000L) / elapsedMs else 0L
-        val downRate = if (lastSampleTimeMs > 0L) (deltaRecv * 1000L) / elapsedMs else 0L
+    fun recordBytesTransferred(sent: Long, received: Long, nowMs: Long = System.currentTimeMillis()) {
+        val safeSent = sent.coerceAtLeast(0L)
+        val safeRecv = received.coerceAtLeast(0L)
+        var snapshot: BandwidthSnapshot? = null
+        var totalSentNow: Long
+        var totalRecvNow: Long
 
-        lastBytesSent = sent
-        lastBytesReceived = received
-        lastSampleTimeMs = now
+        synchronized(meterLock) {
+            if (lastWindowTickMs == 0L) {
+                lastWindowTickMs = nowMs - 1000L
+            }
+            sessionBytesSent += safeSent
+            sessionBytesReceived += safeRecv
+            windowBytesSent += safeSent
+            windowBytesReceived += safeRecv
+            totalSentNow = sessionBytesSent
+            totalRecvNow = sessionBytesReceived
 
-        _metrics.update { current ->
-            val newSamples = (current.samples + SpeedSample(downRate, upRate)).takeLast(MAX_SAMPLES)
-            current.copy(
-                bytesSent = sent,
-                bytesReceived = received,
+            val elapsed = nowMs - lastWindowTickMs
+            if (elapsed >= 950L) {
+                val boundedMs = elapsed.coerceIn(500L, 5000L)
+                val upRate = (windowBytesSent * 1000L) / boundedMs
+                val downRate = (windowBytesReceived * 1000L) / boundedMs
+                windowBytesSent = 0L
+                windowBytesReceived = 0L
+                lastWindowTickMs = nowMs
+                snapshot = BandwidthSnapshot(
+                    totalSent = totalSentNow,
+                    totalReceived = totalRecvNow,
+                    downBytesPerSec = downRate,
+                    upBytesPerSec = upRate,
+                )
+            }
+        }
+
+        val snap = snapshot
+        if (snap != null) {
+            applyBandwidthSnapshot(snap)
+        } else {
+            _metrics.update { current ->
+                if (current.bytesSent == totalSentNow && current.bytesReceived == totalRecvNow) {
+                    current
+                } else {
+                    current.copy(
+                        bytesSent = totalSentNow,
+                        bytesReceived = totalRecvNow,
+                        dnsCacheHits = dnsCacheHits.get(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun sampleBandwidthWindow(nowMs: Long = System.currentTimeMillis()) {
+        val snap = synchronized(meterLock) {
+            if (lastWindowTickMs == 0L) {
+                lastWindowTickMs = nowMs
+                return
+            }
+            val elapsed = (nowMs - lastWindowTickMs).coerceAtLeast(250L)
+            val boundedMs = elapsed.coerceIn(250L, 5000L)
+            val upRate = (windowBytesSent * 1000L) / boundedMs
+            val downRate = (windowBytesReceived * 1000L) / boundedMs
+            windowBytesSent = 0L
+            windowBytesReceived = 0L
+            lastWindowTickMs = nowMs
+            BandwidthSnapshot(
+                totalSent = sessionBytesSent,
+                totalReceived = sessionBytesReceived,
                 downBytesPerSec = downRate,
                 upBytesPerSec = upRate,
-                peakDownBytesPerSec = maxOf(current.peakDownBytesPerSec, downRate),
-                peakUpBytesPerSec = maxOf(current.peakUpBytesPerSec, upRate),
+            )
+        }
+        applyBandwidthSnapshot(snap)
+    }
+
+    private fun applyBandwidthSnapshot(snap: BandwidthSnapshot) {
+        _metrics.update { current ->
+            if (current.status != TunnelStatus.CONNECTED && current.status != TunnelStatus.RECONNECTING) {
+                return@update current
+            }
+            val newSamples = (current.samples + SpeedSample(snap.downBytesPerSec, snap.upBytesPerSec)).takeLast(MAX_SAMPLES)
+            current.copy(
+                bytesSent = snap.totalSent,
+                bytesReceived = snap.totalReceived,
+                downBytesPerSec = snap.downBytesPerSec,
+                upBytesPerSec = snap.upBytesPerSec,
+                peakDownBytesPerSec = maxOf(current.peakDownBytesPerSec, snap.downBytesPerSec),
+                peakUpBytesPerSec = maxOf(current.peakUpBytesPerSec, snap.upBytesPerSec),
                 dnsCacheHits = dnsCacheHits.get(),
                 samples = newSamples,
             )

@@ -394,7 +394,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun tunBridge_handlesSeqWrapAndWindowScaleOptionParsing() {
+    fun tunBridge_handlesSeqWrapWindowScaleShiftAndTruncatedDns() {
         assertEquals(0, com.example.vpn.TunToSocksBridge.seqDiff(100L, 100L))
         assertEquals(32, com.example.vpn.TunToSocksBridge.seqDiff(0x00000010L, 0xFFFFFFF0L))
         assertEquals(-32, com.example.vpn.TunToSocksBridge.seqDiff(0xFFFFFFF0L, 0x00000010L))
@@ -405,12 +405,77 @@ class ExampleUnitTest {
             0x03, 0x03, 0x07,                 // Window Scale = 7
         )
         assertTrue(com.example.vpn.TunToSocksBridge.hasTcpWindowScaleOption(synWithWs, 0, synWithWs.size))
+        assertEquals(7, com.example.vpn.TunToSocksBridge.parseTcpWindowScaleShift(synWithWs, 0, synWithWs.size))
+
+        val synWithHighWs = byteArrayOf(0x03, 0x03, 0x12) // 18 clamped to RFC 1323 max 14
+        assertEquals(14, com.example.vpn.TunToSocksBridge.parseTcpWindowScaleShift(synWithHighWs, 0, synWithHighWs.size))
 
         val synWithoutWs = byteArrayOf(
             0x02, 0x04, 0x05, 0xB4.toByte(), // MSS only
             0x00,                             // EOL
         )
         assertFalse(com.example.vpn.TunToSocksBridge.hasTcpWindowScaleOption(synWithoutWs, 0, synWithoutWs.size))
+        assertEquals(null, com.example.vpn.TunToSocksBridge.parseTcpWindowScaleShift(synWithoutWs, 0, synWithoutWs.size))
+
+        // Build DNS query for example.com type TXT (16) and verify TC=1 fallback response
+        val query = byteArrayOf(
+            0xAB.toByte(), 0xCD.toByte(), 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(), 'p'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(), 0x00,
+            0x00, 0x10, 0x00, 0x01,
+        )
+        val tcReply = com.example.vpn.TunToSocksBridge.buildTruncatedDnsResponse(query)!!
+        assertEquals(query.size, tcReply.size)
+        assertEquals(0xAB.toByte(), tcReply[0])
+        assertEquals(0xCD.toByte(), tcReply[1])
+        assertEquals(0x83.toByte(), tcReply[2]) // QR=1, TC=1, RD=1 preserved
+        assertEquals(0, tcReply[7].toInt() and 0xFF) // ANCOUNT = 0
+    }
+
+    @Test
+    fun tunnelStateHolder_accumulatesIncrementalDeltasAndDecaysIdleRates() {
+        val holder = com.example.vpn.TunnelStateHolder
+        holder.setStatus(com.example.data.TunnelStatus.DISCONNECTED)
+        holder.setStatus(com.example.data.TunnelStatus.CONNECTING)
+        holder.setStatus(com.example.data.TunnelStatus.CONNECTED)
+
+        // Incremental deltas from multiple multipath tunnels must sum cleanly, never subtract or overwrite
+        holder.recordBytesTransferred(sent = 1_000L, received = 4_000L, nowMs = 10_000L)
+        assertEquals(1_000L, holder.metrics.value.bytesSent)
+        assertEquals(4_000L, holder.metrics.value.bytesReceived)
+        assertEquals(1_000L, holder.metrics.value.upBytesPerSec)
+        assertEquals(4_000L, holder.metrics.value.downBytesPerSec)
+
+        // Mid-window incremental report updates totals without losing earlier upload/download bytes
+        holder.recordBytesTransferred(sent = 500L, received = 2_000L, nowMs = 10_500L)
+        assertEquals(1_500L, holder.metrics.value.bytesSent)
+        assertEquals(6_000L, holder.metrics.value.bytesReceived)
+
+        // Smaller delta in second interval still adds to session totals (never becomes 0 B total)
+        holder.recordBytesTransferred(sent = 250L, received = 1_000L, nowMs = 11_000L)
+        assertEquals(1_750L, holder.metrics.value.bytesSent)
+        assertEquals(7_000L, holder.metrics.value.bytesReceived)
+        assertEquals(750L, holder.metrics.value.upBytesPerSec)
+        assertEquals(3_000L, holder.metrics.value.downBytesPerSec)
+
+        // Idle window tick decays live rate to 0 B/s while preserving session totals
+        holder.sampleBandwidthWindow(nowMs = 12_000L)
+        assertEquals(0L, holder.metrics.value.upBytesPerSec)
+        assertEquals(0L, holder.metrics.value.downBytesPerSec)
+        assertEquals(1_750L, holder.metrics.value.bytesSent)
+        assertEquals(7_000L, holder.metrics.value.bytesReceived)
+        assertEquals(4_000L, holder.metrics.value.peakDownBytesPerSec)
+
+        // RECONNECTING preserves totals, DISCONNECTED resets cleanly
+        holder.setStatus(com.example.data.TunnelStatus.RECONNECTING)
+        assertEquals(1_750L, holder.metrics.value.bytesSent)
+        assertEquals(7_000L, holder.metrics.value.bytesReceived)
+
+        holder.setStatus(com.example.data.TunnelStatus.DISCONNECTED)
+        assertEquals(0L, holder.metrics.value.bytesSent)
+        assertEquals(0L, holder.metrics.value.bytesReceived)
+        assertEquals(0L, holder.metrics.value.downBytesPerSec)
+        assertEquals(0L, holder.metrics.value.upBytesPerSec)
     }
 
     @Test

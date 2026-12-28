@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -45,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,27 +85,39 @@ enum class AppTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private var widgetAutoConnectTrigger by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        val autoConnectFromWidget = intent?.getBooleanExtra(
-            com.example.widget.PulseVpnWidgetProvider.EXTRA_AUTO_CONNECT,
-            false,
-        ) == true
+        handleWidgetIntent(intent)
         setContent {
             PulseVpnTheme {
-                PulseVpnRoot(initialAutoConnect = autoConnectFromWidget)
+                PulseVpnRoot(autoConnectTrigger = widgetAutoConnectTrigger)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetIntent(intent)
+    }
+
+    private fun handleWidgetIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.example.widget.PulseVpnWidgetProvider.EXTRA_AUTO_CONNECT, false) == true) {
+            intent.removeExtra(com.example.widget.PulseVpnWidgetProvider.EXTRA_AUTO_CONNECT)
+            widgetAutoConnectTrigger++
         }
     }
 }
 
 @Composable
 private fun PulseVpnRoot(
-    initialAutoConnect: Boolean = false,
+    autoConnectTrigger: Int = 0,
     viewModel: MainViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -186,8 +200,8 @@ private fun PulseVpnRoot(
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(initialAutoConnect) {
-        if (initialAutoConnect && state.metrics.status == TunnelStatus.DISCONNECTED) {
+    androidx.compose.runtime.LaunchedEffect(autoConnectTrigger) {
+        if (autoConnectTrigger > 0 && (state.metrics.status == TunnelStatus.DISCONNECTED || state.metrics.status == TunnelStatus.ERROR)) {
             requestStartVpn()
         }
     }
@@ -362,7 +376,9 @@ private fun TabContent(
                 onSelectProtocol = { viewModel.setProtocolMode(it) },
                 onSelectDns = { viewModel.setDnsProvider(it) },
                 onWorkerPoolChange = { viewModel.setWorkerPoolSize(it) },
+                onWorkerPoolChangeFinished = { viewModel.onTunnelConfigFinished() },
                 onTunnelPoolChange = { viewModel.setTunnelPoolSize(it) },
+                onTunnelPoolChangeFinished = { viewModel.onTunnelConfigFinished() },
                 onSelectLoadBalanceMode = { viewModel.setLoadBalanceMode(it) },
                 onToggleLoadBalanceFailover = { viewModel.setLoadBalanceFailover(it) },
                 onSelectMtu = { viewModel.setMtu(it) },

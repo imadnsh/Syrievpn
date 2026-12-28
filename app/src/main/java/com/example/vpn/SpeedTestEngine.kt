@@ -19,8 +19,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -42,18 +40,14 @@ class SpeedTestEngine {
         ) return@withContext
 
         val metrics = TunnelStateHolder.metrics.value
-        val viaVpn = metrics.status == TunnelStatus.CONNECTED && metrics.localHttpPort > 0
-        val clientBuilder = OkHttpClient.Builder()
+        val viaVpn = metrics.status == TunnelStatus.CONNECTED || metrics.status == TunnelStatus.RECONNECTING
+        val client = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
-
-        if (viaVpn) {
-            clientBuilder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", metrics.localHttpPort)))
-        }
-        val client = clientBuilder.build()
+            .build()
 
         _state.update {
             it.copy(
@@ -86,10 +80,10 @@ class SpeedTestEngine {
                     val ms = (System.nanoTime() - startNs) / 1_000_000.0
                     // Skip first cold TLS handshake RTT from jitter if multiple samples exist
                     rtts.add(ms)
-                    if (attempt == 0) {
+                    if (ip.isBlank() || colo.isBlank()) {
                         body.lineSequence().forEach { line ->
-                            if (line.startsWith("ip=")) ip = line.removePrefix("ip=").trim()
-                            if (line.startsWith("colo=")) colo = line.removePrefix("colo=").trim()
+                            if (ip.isBlank() && line.startsWith("ip=")) ip = line.removePrefix("ip=").trim()
+                            if (colo.isBlank() && line.startsWith("colo=")) colo = line.removePrefix("colo=").trim()
                         }
                     }
                 }
@@ -192,16 +186,19 @@ class SpeedTestEngine {
             coroutineScope {
                 (0 until upStreams).map {
                     async(Dispatchers.IO) {
+                        val streamWritten = AtomicLong(0L)
                         val body = object : RequestBody() {
                             override fun contentType() = "application/octet-stream".toMediaType()
                             override fun contentLength() = upBytesPerStream
                             override fun writeTo(sink: BufferedSink) {
+                                streamWritten.set(0L)
                                 val chunk = ByteArray(16 * 1024)
                                 var remaining = upBytesPerStream
                                 while (remaining > 0L) {
                                     val toWrite = minOf(chunk.size.toLong(), remaining).toInt()
                                     sink.write(chunk, 0, toWrite)
                                     remaining -= toWrite
+                                    streamWritten.addAndGet(toWrite.toLong())
                                     val current = upTotal.addAndGet(toWrite.toLong())
                                     val nowNs = System.nanoTime()
                                     val prev = upLastTickNs.get()
@@ -225,12 +222,11 @@ class SpeedTestEngine {
                             .url("https://speed.cloudflare.com/__up")
                             .post(body)
                             .build()
-                        runCatching {
-                            client.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) {
-                                    upTotal.addAndGet(-upBytesPerStream)
-                                }
-                            }
+                        val ok = runCatching {
+                            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+                        }.getOrDefault(false)
+                        if (!ok) {
+                            upTotal.addAndGet(-streamWritten.get())
                         }
                     }
                 }.awaitAll()
@@ -274,6 +270,9 @@ class SpeedTestEngine {
                     error = e.message ?: "Speed test failed",
                 )
             }
+        } finally {
+            runCatching { client.dispatcher.executorService.shutdown() }
+            runCatching { client.connectionPool.evictAll() }
         }
     }
 }

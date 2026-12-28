@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class TunToSocksBridge(
     private val tunFd: ParcelFileDescriptor,
     private val socksHost: String = "127.0.0.1",
-    private val socksPort: Int,
+    @Volatile private var socksPort: Int,
     private val dnsFallbackIp: String = "1.1.1.1",
     private val mtu: Int = 1380,
     private val enableDnsCache: Boolean = true,
@@ -61,6 +61,7 @@ class TunToSocksBridge(
     private val txPacketBuf = ByteArray(2048)
     private val tcpSessions = ConcurrentHashMap<FlowKey, TcpSession>()
     private val udpSessions = ConcurrentHashMap<FlowKey, UdpSession>()
+    private val inFlightDns = ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<ByteArray?>>()
     private val ipIdCounter = AtomicInteger(1)
     private val dnsCache = DnsResponseCache(maxEntries = 256)
     private val payloadBufferPool = ConcurrentLinkedQueue<ByteArray>()
@@ -69,6 +70,13 @@ class TunToSocksBridge(
 
     private val clampedMtu = mtu.coerceIn(1280, 1500)
     private val maxTcpPayload = (clampedMtu - 40).coerceIn(1200, 1460)
+    private val maxUdpPayload = (clampedMtu - 28).coerceIn(512, 1472)
+
+    fun updateSocksPort(newPort: Int) {
+        if (newPort > 0) {
+            socksPort = newPort
+        }
+    }
 
     companion object {
         private const val SOCKET_BUFFER_BYTES = 512 * 1024 // 512 KB BDP window
@@ -126,26 +134,64 @@ class TunToSocksBridge(
         internal fun seqDiff(a: Long, b: Long): Int = ((a - b) and 0xFFFFFFFFL).toInt()
 
         /**
-         * Parses TCP SYN options to detect whether the local kernel offered TCP Window Scale (RFC 1323).
+         * Parses TCP SYN options to extract the peer's RFC 1323 Window Scale shift (0..14), or null if omitted.
          */
-        internal fun hasTcpWindowScaleOption(packet: ByteArray, optStart: Int, optEnd: Int): Boolean {
+        internal fun parseTcpWindowScaleShift(packet: ByteArray, optStart: Int, optEnd: Int): Int? {
             var pos = optStart
             while (pos < optEnd) {
                 val kind = packet[pos].toInt() and 0xFF
                 when (kind) {
-                    0 -> return false // End of option list
+                    0 -> return null // End of option list
                     1 -> pos++        // NOP
                     3 -> {
-                        return pos + 2 < optEnd && (packet[pos + 1].toInt() and 0xFF) == 3
+                        if (pos + 2 < optEnd && (packet[pos + 1].toInt() and 0xFF) == 3) {
+                            return (packet[pos + 2].toInt() and 0xFF).coerceIn(0, 14)
+                        }
+                        return null
                     }
                     else -> {
-                        if (pos + 1 >= optEnd) return false
+                        if (pos + 1 >= optEnd) return null
                         val len = (packet[pos + 1].toInt() and 0xFF).coerceAtLeast(2)
                         pos += len
                     }
                 }
             }
-            return false
+            return null
+        }
+
+        internal fun hasTcpWindowScaleOption(packet: ByteArray, optStart: Int, optEnd: Int): Boolean =
+            parseTcpWindowScaleShift(packet, optStart, optEnd) != null
+
+        /**
+         * Builds a valid RFC 1035 truncated (TC=1) DNS reply when an upstream UDP answer exceeds MTU,
+         * signaling Android's stub resolver to fall back cleanly to TCP port 53 instead of dropping the packet.
+         */
+        internal fun buildTruncatedDnsResponse(query: ByteArray): ByteArray? {
+            if (query.size <= 16) return null
+            var idx = 12
+            var steps = 0
+            while (idx < query.size && steps < 64) {
+                steps++
+                val len = query[idx].toInt() and 0xFF
+                if (len == 0) {
+                    idx++
+                    break
+                }
+                if ((len and 0xC0) != 0) return null
+                idx += 1 + len
+            }
+            val qEnd = idx + 4
+            if (qEnd > query.size) return null
+            val resp = ByteArray(qEnd)
+            resp[0] = query[0]
+            resp[1] = query[1]
+            val rd = query[2].toInt() and 0x01
+            resp[2] = (0x82 or rd).toByte() // QR=1, TC=1 (Truncated), RD preserved
+            resp[3] = 0x80.toByte()        // RA=1, RCODE=0
+            resp[4] = 0x00
+            resp[5] = 0x01                 // QDCOUNT=1
+            System.arraycopy(query, 12, resp, 12, qEnd - 12)
+            return resp
         }
     }
 
@@ -225,6 +271,8 @@ class TunToSocksBridge(
         tcpSessions.clear()
         udpSessions.values.forEach { it.close() }
         udpSessions.clear()
+        inFlightDns.values.forEach { it.cancel() }
+        inFlightDns.clear()
         TunnelStateHolder.updateActiveUdpFlows(0)
         TunnelStateHolder.updateActiveTcpFlows(0)
         dnsCache.clear()
@@ -388,20 +436,37 @@ class TunToSocksBridge(
                 }
             }
 
+            val queryKey = buildDnsDedupeKey(query)
             scope.launch {
                 val targetIp = ipToString(dstIp).ifBlank { dnsFallbackIp }
-                val reply = forwardDnsOverSocks5(targetIp, 53, query)
-                    ?: forwardDnsOverSocks5(dnsFallbackIp, 53, query)
-                    ?: return@launch
+                val rawReply = if (queryKey != null) {
+                    resolveDnsCoalesced(queryKey, targetIp, query)
+                } else {
+                    forwardDnsOverSocks5(targetIp, 53, query)
+                        ?: forwardDnsOverSocks5(dnsFallbackIp, 53, query)
+                } ?: return@launch
+
+                // Restore caller's transaction ID in case another caller triggered the coalesced lookup
+                val reply = rawReply.copyOf().also {
+                    if (it.size >= 2) {
+                        it[0] = query[0]
+                        it[1] = query[1]
+                    }
+                }
                 if (enableDnsCache) {
                     dnsCache.put(query, reply)
+                }
+                val udpPayload = if (reply.size > maxUdpPayload) {
+                    buildTruncatedDnsResponse(query) ?: return@launch
+                } else {
+                    reply
                 }
                 writeUdpPacket(
                     srcIp = dstIp,
                     srcPort = dstPort,
                     dstIp = srcIp,
                     dstPort = srcPort,
-                    payload = reply,
+                    payload = udpPayload,
                 )
             }
             return
@@ -538,13 +603,43 @@ class TunToSocksBridge(
         }
     }
 
+    private fun buildDnsDedupeKey(query: ByteArray): String? {
+        val domain = StealthAdBlocker.extractQueryDomain(query) ?: return null
+        val qType = StealthAdBlocker.extractQueryType(query)
+        return "$domain:$qType"
+    }
+
+    private suspend fun resolveDnsCoalesced(key: String, targetIp: String, query: ByteArray): ByteArray? {
+        inFlightDns[key]?.let { existing ->
+            return runCatching { existing.await() }.getOrNull()
+        }
+        val deferred = kotlinx.coroutines.CompletableDeferred<ByteArray?>()
+        val prev = inFlightDns.putIfAbsent(key, deferred)
+        if (prev != null) {
+            return runCatching { prev.await() }.getOrNull()
+        }
+        return try {
+            val res = forwardDnsOverSocks5(targetIp, 53, query)
+                ?: forwardDnsOverSocks5(dnsFallbackIp, 53, query)
+            deferred.complete(res)
+            res
+        } catch (e: Exception) {
+            deferred.complete(null)
+            null
+        } finally {
+            inFlightDns.remove(key, deferred)
+        }
+    }
+
     private fun handleTcp(packet: ByteArray, ihl: Int, totalLen: Int, srcIp: Int, dstIp: Int) {
         val srcPort = readU16(packet, ihl)
         val dstPort = readU16(packet, ihl + 2)
         val seq = readU32(packet, ihl + 4)
+        val ack = readU32(packet, ihl + 8)
         val dataOffset = ((packet[ihl + 12].toInt() ushr 4) and 0x0F) * 4
         if (dataOffset < 20 || ihl + dataOffset > totalLen) return
         val flags = packet[ihl + 13].toInt() and 0xFF
+        val rawWindow = readU16(packet, ihl + 14)
         val payloadOffset = ihl + dataOffset
         val payloadLen = totalLen - payloadOffset
 
@@ -569,8 +664,14 @@ class TunToSocksBridge(
                 sendTcpReset(dstIp, dstPort, srcIp, srcPort, 0L, (seq + 1L) and 0xFFFFFFFFL)
                 return
             }
-            val supportsWs = hasTcpWindowScaleOption(packet, ihl + 20, ihl + dataOffset)
-            val session = TcpSession(key, clientIsn = seq, clientSupportsWs = supportsWs)
+            val clientShift = parseTcpWindowScaleShift(packet, ihl + 20, ihl + dataOffset)
+            val session = TcpSession(
+                key = key,
+                clientIsn = seq,
+                clientRcvShift = clientShift ?: 0,
+                clientSupportsWs = clientShift != null,
+                initialClientWindow = rawWindow.coerceAtLeast(maxTcpPayload * 4),
+            )
             tcpSessions[key] = session
             TunnelStateHolder.updateActiveTcpFlows(tcpSessions.size)
             session.startConnect()
@@ -583,6 +684,10 @@ class TunToSocksBridge(
                 sendTcpReset(dstIp, dstPort, srcIp, srcPort, 0L, rstAck)
             }
             return
+        }
+
+        if (isAck) {
+            existing.onClientAck(ack, rawWindow)
         }
 
         if (payloadLen > 0) {
@@ -680,28 +785,85 @@ class TunToSocksBridge(
     private inner class TcpSession(
         private val key: FlowKey,
         clientIsn: Long,
+        private val clientRcvShift: Int,
         private val clientSupportsWs: Boolean,
+        initialClientWindow: Int,
     ) {
         private val serverIsn = (System.nanoTime() and 0x7FFFFFFFL)
         @Volatile private var mySeq = serverIsn
         @Volatile private var clientAck = (clientIsn + 1L) and 0xFFFFFFFFL
+        @Volatile private var clientRemoteAck = serverIsn
+        @Volatile private var clientWindowBytes = initialClientWindow
+        @Volatile private var lastAdvertisedWinBytes = if (clientSupportsWs) SCALED_MAX_WINDOW else UNSCALED_MAX_WINDOW
         @Volatile private var remoteSocket: Socket? = null
         @Volatile private var closed = false
         @Volatile private var connected = false
         @Volatile private var clientFinSent = false
         @Volatile private var pendingFinSeq: Long? = null
 
+        private val ackLock = Object()
         private val rxLock = Any()
         private val outOfOrder = TreeMap<Long, ByteArray> { a, b -> seqDiff(a, b) }
         private val pendingWriteBytes = AtomicInteger(0)
         private val writeQueue = Channel<WriteOp>(Channel.UNLIMITED)
         private var writerJob: Job? = null
 
-        private fun computeWindowHeaderValue(): Int {
+        private fun availableWindowBytes(): Int {
             val maxWin = if (clientSupportsWs) SCALED_MAX_WINDOW else UNSCALED_MAX_WINDOW
+            return (maxWin - pendingWriteBytes.get()).coerceIn(0, maxWin)
+        }
+
+        private fun computeWindowHeaderValue(): Int {
+            val avail = availableWindowBytes()
+            lastAdvertisedWinBytes = avail
             val shift = if (clientSupportsWs) WINDOW_SCALE_SHIFT else 0
-            val avail = (maxWin - pendingWriteBytes.get()).coerceIn(0, maxWin)
             return (avail ushr shift).coerceIn(0, 65535)
+        }
+
+        fun onClientAck(ack: Long, rawWindow: Int) {
+            if (closed) return
+            val scaledWin = if (clientSupportsWs) {
+                (rawWindow shl clientRcvShift).coerceAtLeast(0)
+            } else {
+                rawWindow
+            }
+            var advanced = false
+            synchronized(ackLock) {
+                if (seqDiff(ack, clientRemoteAck) >= 0 && seqDiff(ack, mySeq) <= 0) {
+                    if (ack != clientRemoteAck || scaledWin != clientWindowBytes) {
+                        clientRemoteAck = ack
+                        clientWindowBytes = scaledWin
+                        advanced = true
+                    }
+                } else if (scaledWin != clientWindowBytes) {
+                    clientWindowBytes = scaledWin
+                    advanced = true
+                }
+                if (advanced) {
+                    ackLock.notifyAll()
+                }
+            }
+        }
+
+        private fun waitForSendWindowIfNeeded() {
+            var waitedTotalMs = 0L
+            while (!closed && running.get()) {
+                val peerAck = clientRemoteAck
+                val peerWin = clientWindowBytes
+                // Before handshake ACK completes, allow SYN-ACK flow without blocking
+                if (peerAck == serverIsn) return
+                val inFlight = seqDiff(mySeq, peerAck).coerceAtLeast(0)
+                if (peerWin > 0 && inFlight < peerWin) return
+                if (waitedTotalMs >= 400L) return
+                synchronized(ackLock) {
+                    val ackNow = clientRemoteAck
+                    val winNow = clientWindowBytes
+                    val inFlightNow = seqDiff(mySeq, ackNow).coerceAtLeast(0)
+                    if (closed || !running.get() || (winNow > 0 && inFlightNow < winNow)) return
+                    runCatching { ackLock.wait(20L) }
+                }
+                waitedTotalMs += 20L
+            }
         }
 
         fun startConnect() {
@@ -720,11 +882,13 @@ class TunToSocksBridge(
                     sendSynAck()
 
                     val remoteOut = sock.getOutputStream()
-                    // Single strictly ordered FIFO writer coroutine with batch flush coalescing
+                    // Single strictly ordered FIFO writer coroutine with batch flush coalescing + window-update ACK
                     writerJob = scope.launch {
                         try {
                             for (firstOp in writeQueue) {
                                 if (closed || !running.get()) break
+                                val maxWin = if (clientSupportsWs) SCALED_MAX_WINDOW else UNSCALED_MAX_WINDOW
+                                val wasConstrained = lastAdvertisedWinBytes < (maxWin / 2)
                                 var wroteData = false
                                 var finOp = false
                                 when (firstOp) {
@@ -747,7 +911,24 @@ class TunToSocksBridge(
                                         WriteOp.Fin -> finOp = true
                                     }
                                 }
-                                if (wroteData) remoteOut.flush()
+                                if (wroteData) {
+                                    remoteOut.flush()
+                                    if (!closed && !finOp && wasConstrained && availableWindowBytes() >= (maxWin * 3) / 4) {
+                                        writeTcpPacketSlice(
+                                            srcIp = key.dstIp,
+                                            srcPort = key.dstPort,
+                                            dstIp = key.srcIp,
+                                            dstPort = key.srcPort,
+                                            seq = mySeq,
+                                            ack = clientAck,
+                                            flags = FLAG_ACK,
+                                            window = computeWindowHeaderValue(),
+                                            payload = null,
+                                            payloadOffset = 0,
+                                            payloadLen = 0,
+                                        )
+                                    }
+                                }
                                 if (finOp) {
                                     // Proper TCP half-close: stop writing upstream while letting server response drain!
                                     runCatching { sock.shutdownOutput() }
@@ -759,7 +940,7 @@ class TunToSocksBridge(
                         }
                     }
 
-                    // Relay remote -> TUN in MSS-sized chunks using pooled buffer
+                    // Relay remote -> TUN in MSS-sized chunks paced against Android's TCP receive window
                     val remoteIn = sock.getInputStream()
                     while (!closed && running.get()) {
                         val n = remoteIn.read(readBuf)
@@ -767,14 +948,18 @@ class TunToSocksBridge(
                         if (n == 0) continue
                         var off = 0
                         while (off < n && !closed) {
+                            waitForSendWindowIfNeeded()
+                            if (closed || !running.get()) break
                             val chunkLen = minOf(maxTcpPayload, n - off)
                             val isLast = (off + chunkLen) >= n
+                            val seqNow = mySeq
+                            mySeq = (seqNow + chunkLen) and 0xFFFFFFFFL
                             writeTcpPacketSlice(
                                 srcIp = key.dstIp,
                                 srcPort = key.dstPort,
                                 dstIp = key.srcIp,
                                 dstPort = key.srcPort,
-                                seq = mySeq,
+                                seq = seqNow,
                                 ack = clientAck,
                                 flags = if (isLast) (FLAG_ACK or FLAG_PSH) else FLAG_ACK,
                                 window = computeWindowHeaderValue(),
@@ -782,17 +967,18 @@ class TunToSocksBridge(
                                 payloadOffset = off,
                                 payloadLen = chunkLen,
                             )
-                            mySeq = (mySeq + chunkLen) and 0xFFFFFFFFL
                             off += chunkLen
                         }
                     }
                     if (!closed) {
+                        val finSeq = mySeq
+                        mySeq = (finSeq + 1L) and 0xFFFFFFFFL
                         writeTcpPacketSlice(
                             srcIp = key.dstIp,
                             srcPort = key.dstPort,
                             dstIp = key.srcIp,
                             dstPort = key.srcPort,
-                            seq = mySeq,
+                            seq = finSeq,
                             ack = clientAck,
                             flags = FLAG_FIN or FLAG_ACK,
                             window = computeWindowHeaderValue(),
@@ -800,7 +986,6 @@ class TunToSocksBridge(
                             payloadOffset = 0,
                             payloadLen = 0,
                         )
-                        mySeq = (mySeq + 1L) and 0xFFFFFFFFL
                         close(sendRst = false)
                     }
                 } catch (_: Exception) {
@@ -817,6 +1002,9 @@ class TunToSocksBridge(
 
         fun sendSynAck() {
             val expectedPostSynSeq = (serverIsn + 1L) and 0xFFFFFFFFL
+            if (mySeq == serverIsn) {
+                mySeq = expectedPostSynSeq
+            }
             writeTcpPacketSlice(
                 srcIp = key.dstIp,
                 srcPort = key.dstPort,
@@ -825,16 +1013,14 @@ class TunToSocksBridge(
                 seq = serverIsn,
                 ack = clientAck,
                 flags = FLAG_SYN or FLAG_ACK,
-                window = computeWindowHeaderValue(),
+                // RFC 1323: SYN/SYN-ACK window field itself is ALWAYS unscaled (65535)
+                window = UNSCALED_MAX_WINDOW,
                 payload = null,
                 payloadOffset = 0,
                 payloadLen = 0,
                 includeMssOption = true,
                 includeWindowScale = clientSupportsWs,
             )
-            if (mySeq == serverIsn) {
-                mySeq = expectedPostSynSeq
-            }
         }
 
         private fun enqueueClientBytes(bytes: ByteArray) {
@@ -953,6 +1139,7 @@ class TunToSocksBridge(
             TunnelStateHolder.updateActiveTcpFlows(tcpSessions.size)
             writeQueue.close()
             writerJob?.cancel()
+            synchronized(ackLock) { ackLock.notifyAll() }
             synchronized(rxLock) { outOfOrder.clear() }
             if (sendRst) {
                 sendTcpReset(key.dstIp, key.dstPort, key.srcIp, key.srcPort, mySeq, clientAck)

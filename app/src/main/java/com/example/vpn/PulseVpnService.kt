@@ -21,21 +21,30 @@ import com.example.data.TunnelStatus
 import com.example.data.VpnSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleMutex = Mutex()
+    private val tunSetupMutex = Mutex()
     private val isRunning = AtomicBoolean(false)
     private var psiphonTunnel: PsiphonTunnel? = null
     private var tunInterface: ParcelFileDescriptor? = null
     private var bridge: TunToSocksBridge? = null
+    private var bandwidthSamplerJob: Job? = null
 
     @Volatile
     private var activeSettings: VpnSettings = VpnSettings()
@@ -62,6 +71,7 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         const val ACTION_CONNECT = "com.example.vpn.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.example.vpn.ACTION_DISCONNECT"
         const val ACTION_RECONNECT = "com.example.vpn.ACTION_RECONNECT"
+        const val ACTION_RESTART = "com.example.vpn.ACTION_RESTART"
         private const val NOTIFICATION_CHANNEL_ID = "pulsevpn_tunnel_channel"
         private const val NOTIFICATION_ID = 7001
 
@@ -113,6 +123,17 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             }
             context.startService(intent)
         }
+
+        fun sendRestart(context: Context) {
+            val intent = Intent(context, PulseVpnService::class.java).apply {
+                action = ACTION_RESTART
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
     }
 
     override fun onCreate() {
@@ -128,14 +149,37 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             }
             ACTION_RECONNECT -> {
                 serviceScope.launch {
-                    runCatching { psiphonTunnel?.reconnectPsiphon() }
+                    lifecycleMutex.withLock {
+                        if (isRunning.get()) {
+                            runCatching { psiphonTunnel?.reconnectPsiphon() }
+                        }
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_RESTART -> {
+                startForegroundSafe(getString(R.string.vpn_status_reconnecting), "Applying updated VPN settings...")
+                serviceScope.launch {
+                    lifecycleMutex.withLock {
+                        if (isRunning.get()) {
+                            TunnelStateHolder.setStatus(TunnelStatus.RECONNECTING)
+                            TunnelStateHolder.addLog("VPN", "Restarting tunnel with updated settings...")
+                            stopTunnelInternal(updateStatusToDisconnected = false)
+                            delay(150L)
+                        }
+                        startTunnelLocked()
+                    }
                 }
                 return START_STICKY
             }
             ACTION_CONNECT, null -> {
                 startForegroundSafe(getString(R.string.vpn_status_connecting), "Racing fastest server nodes...")
-                if (isRunning.compareAndSet(false, true)) {
-                    serviceScope.launch { startTunnel() }
+                serviceScope.launch {
+                    lifecycleMutex.withLock {
+                        if (!isRunning.get()) {
+                            startTunnelLocked()
+                        }
+                    }
                 }
                 return START_STICKY
             }
@@ -150,13 +194,17 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
     }
 
     override fun onDestroy() {
+        isRunning.set(false)
+        bandwidthSamplerJob?.cancel()
+        bandwidthSamplerJob = null
         cleanupResources()
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private suspend fun startTunnel() {
+    private suspend fun startTunnelLocked() {
         try {
+            isRunning.set(true)
             TunnelStateHolder.setStatus(TunnelStatus.CONNECTING)
             val app = application as PulseVpnApp
             val settings = app.container.settingsRepository.currentSettings()
@@ -201,9 +249,8 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         } catch (e: Exception) {
             val msg = e.message ?: "Failed to start tunnel core"
             TunnelStateHolder.addLog("ERROR", msg, isError = true)
+            stopTunnelInternal(updateStatusToDisconnected = false)
             TunnelStateHolder.setStatus(TunnelStatus.ERROR, msg)
-            cleanupResources()
-            isRunning.set(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -271,31 +318,46 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         return json.toString()
     }
 
-    private fun establishVpnInterfaceIfReady() {
-        val currentSocks = socksPort
-        if (currentSocks <= 0 || tunInterface != null || !isRunning.get()) return
-        try {
-            val effectiveMtu = activeSettings.mtu.coerceIn(1280, 1500)
-            val builder = Builder()
-                .setSession("PulseVPN")
-                .setMtu(effectiveMtu)
-                .addAddress("10.10.10.2", 32)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer(activeSettings.dnsProvider.primaryIp)
-                .addDnsServer(activeSettings.dnsProvider.secondaryIp)
-                .setBlocking(true)
-
-            // Capture IPv6 into TUN (where TunToSocksBridge drops it) to prevent dual-stack
-            // 4G+/Wi-Fi IPv6 leaks — forces apps to fall back cleanly to tunneled IPv4.
-            runCatching {
-                builder.addAddress("fd00:10:10::2", 128)
-                builder.addRoute("::", 0)
+    private suspend fun establishVpnInterfaceIfReady() {
+        tunSetupMutex.withLock {
+            if (!isRunning.get() || tunInterface != null) return
+            // If HTTP proxy assist is active without DNS shields, allow up to 250ms for onListeningHttpProxyPort
+            val wantsHttpProxy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                activeSettings.httpProxyAssist &&
+                !activeSettings.stealthAdBlockerEnabled &&
+                !activeSettings.simShieldEnabled
+            var waited = 0
+            while ((socksPort <= 0 || (wantsHttpProxy && httpPort <= 0)) && waited < 250 && isRunning.get()) {
+                delay(50L)
+                waited += 50
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && activeSettings.httpProxyAssist && httpPort > 0) {
-                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", httpPort))
-                TunnelStateHolder.addLog("TURBO", "HTTP proxy turbo assist enabled on 127.0.0.1:$httpPort")
-            }
+            val currentSocks = socksPort
+            if (currentSocks <= 0 || tunInterface != null || !isRunning.get()) return
+            try {
+                val effectiveMtu = activeSettings.mtu.coerceIn(1280, 1500)
+                val builder = Builder()
+                    .setSession("PulseVPN")
+                    .setMtu(effectiveMtu)
+                    .addAddress("10.10.10.2", 32)
+                    .addRoute("0.0.0.0", 0)
+                    .addDnsServer(activeSettings.dnsProvider.primaryIp)
+                    .addDnsServer(activeSettings.dnsProvider.secondaryIp)
+                    .setBlocking(true)
+
+                // Capture IPv6 into TUN (where TunToSocksBridge drops it) to prevent dual-stack
+                // 4G+/Wi-Fi IPv6 leaks — forces apps to fall back cleanly to tunneled IPv4.
+                runCatching {
+                    builder.addAddress("fd00:10:10::2", 128)
+                    builder.addRoute("::", 0)
+                }
+
+                if (wantsHttpProxy && httpPort > 0) {
+                    builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", httpPort))
+                    TunnelStateHolder.addLog("TURBO", "HTTP proxy turbo assist enabled on 127.0.0.1:$httpPort")
+                } else if (activeSettings.httpProxyAssist && (activeSettings.stealthAdBlockerEnabled || activeSettings.simShieldEnabled)) {
+                    TunnelStateHolder.addLog("SHIELD", "Bypassed HTTP proxy assist so browser DNS runs through AdBlocker/SIM Shield")
+                }
 
             // Per-App Split Tunneling (forced to FULL_DEVICE while Full Protection or SIM Shield is ON)
             val strictZeroLeak = activeSettings.fullProtectionEnabled || activeSettings.simShieldEnabled
@@ -339,51 +401,62 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
                 com.example.data.SplitTunnelMode.FULL_DEVICE -> Unit
             }
 
-            val pfd = builder.establish()
-                ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
-            tunInterface = pfd
+                val pfd = builder.establish()
+                    ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
+                tunInterface = pfd
 
-            val poolConfig = LoadBalancePolicy.computePsiphonPoolConfig(activeSettings)
-            val effectiveGameUdp = if (strictZeroLeak) false else activeSettings.gameUdpDirectRelay
-            val packetBridge = TunToSocksBridge(
-                tunFd = pfd,
-                socksHost = "127.0.0.1",
-                socksPort = currentSocks,
-                dnsFallbackIp = activeSettings.dnsProvider.primaryIp,
-                mtu = effectiveMtu,
-                enableDnsCache = activeSettings.enableDnsCache,
-                gameUdpDirectRelay = effectiveGameUdp,
-                stealthAdBlockerEnabled = activeSettings.stealthAdBlockerEnabled,
-                simShieldEnabled = activeSettings.simShieldEnabled,
-                maxConnectRetries = poolConfig.maxConnectRetries,
-                protectUdpSocket = { sock -> protect(sock) },
-                onTcpFlowRetry = { TunnelStateHolder.recordTcpFlowRetry() },
-                onTcpFlowSuccess = { TunnelStateHolder.recordTcpFlowSuccess() },
-                onTcpFlowFailure = {
-                    val streak = TunnelStateHolder.recordTcpFlowFailure()
-                    maybeTriggerPoolFailover(streak)
-                },
-            )
-            bridge = packetBridge
-            packetBridge.start()
-            TunnelStateHolder.addLog(
-                "TUN",
-                "TUN active (${poolConfig.tunnelPoolSize}x pool, adBlock=${activeSettings.stealthAdBlockerEnabled}, simShield=${activeSettings.simShieldEnabled}, strictLock=$strictZeroLeak, MTU=$effectiveMtu) -> SOCKS5 :$currentSocks",
-            )
-        } catch (e: Exception) {
-            TunnelStateHolder.addLog("TUN", "TUN setup error: ${e.message}", isError = true)
+                val poolConfig = LoadBalancePolicy.computePsiphonPoolConfig(activeSettings)
+                val effectiveGameUdp = if (strictZeroLeak) false else activeSettings.gameUdpDirectRelay
+                val packetBridge = TunToSocksBridge(
+                    tunFd = pfd,
+                    socksHost = "127.0.0.1",
+                    socksPort = currentSocks,
+                    dnsFallbackIp = activeSettings.dnsProvider.primaryIp,
+                    mtu = effectiveMtu,
+                    enableDnsCache = activeSettings.enableDnsCache,
+                    gameUdpDirectRelay = effectiveGameUdp,
+                    stealthAdBlockerEnabled = activeSettings.stealthAdBlockerEnabled,
+                    simShieldEnabled = activeSettings.simShieldEnabled,
+                    maxConnectRetries = poolConfig.maxConnectRetries,
+                    protectUdpSocket = { sock -> protect(sock) },
+                    onTcpFlowRetry = { TunnelStateHolder.recordTcpFlowRetry() },
+                    onTcpFlowSuccess = { TunnelStateHolder.recordTcpFlowSuccess() },
+                    onTcpFlowFailure = {
+                        val streak = TunnelStateHolder.recordTcpFlowFailure()
+                        maybeTriggerPoolFailover(streak)
+                    },
+                )
+                bridge = packetBridge
+                packetBridge.start()
+                TunnelStateHolder.addLog(
+                    "TUN",
+                    "TUN active (${poolConfig.tunnelPoolSize}x pool, adBlock=${activeSettings.stealthAdBlockerEnabled}, simShield=${activeSettings.simShieldEnabled}, strictLock=$strictZeroLeak, MTU=$effectiveMtu) -> SOCKS5 :$currentSocks",
+                )
+            } catch (e: Exception) {
+                TunnelStateHolder.addLog("TUN", "TUN setup error: ${e.message}", isError = true)
+            }
         }
     }
 
     private fun stopTunnelAndSelf() {
         TunnelStateHolder.setStatus(TunnelStatus.STOPPING)
-        isRunning.set(false)
         serviceScope.launch {
-            cleanupResources()
+            lifecycleMutex.withLock {
+                stopTunnelInternal(updateStatusToDisconnected = true)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+    }
+
+    private fun stopTunnelInternal(updateStatusToDisconnected: Boolean) {
+        isRunning.set(false)
+        bandwidthSamplerJob?.cancel()
+        bandwidthSamplerJob = null
+        cleanupResources()
+        if (updateStatusToDisconnected) {
             TunnelStateHolder.setStatus(TunnelStatus.DISCONNECTED)
             TunnelStateHolder.addLog("VPN", "Disconnected cleanly")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
     }
 
@@ -396,6 +469,34 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         psiphonTunnel = null
         socksPort = 0
         httpPort = 0
+    }
+
+    private fun startBandwidthSampler() {
+        bandwidthSamplerJob?.cancel()
+        bandwidthSamplerJob = serviceScope.launch {
+            while (isActive && isRunning.get()) {
+                delay(1000L)
+                if (!isRunning.get()) break
+                TunnelStateHolder.sampleBandwidthWindow()
+                refreshBandwidthNotification(force = false)
+            }
+        }
+    }
+
+    private fun refreshBandwidthNotification(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastNotificationUpdateMs < 1500L) return
+        val m = TunnelStateHolder.metrics.value
+        if (m.status != TunnelStatus.CONNECTED) return
+        lastNotificationUpdateMs = now
+        val region = m.activeRegion.ifBlank { "AUTO" }
+        val downStr = formatRate(m.downBytesPerSec)
+        val upStr = formatRate(m.upBytesPerSec)
+        val poolLabel = if (m.activeTunnelCount > 0) " • ${m.activeTunnelCount}/${m.targetTunnelCount}T" else ""
+        updateNotification(
+            title = "PulseVPN • ${PsiphonConstants.regionFlag(region)} ${PsiphonConstants.regionName(region)}",
+            text = "↓ $downStr  •  ↑ $upStr$poolLabel",
+        )
     }
 
     // ── PsiphonTunnel.HostService Callbacks ────────────────────────────────────
@@ -474,8 +575,9 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         socksPort = port
         TunnelStateHolder.updateProxyPorts(socksPort = port)
         TunnelStateHolder.addLog("PROXY", "SOCKS5 listening on 127.0.0.1:$port")
-        if (TunnelStateHolder.metrics.value.status == TunnelStatus.CONNECTED) {
-            establishVpnInterfaceIfReady()
+        bridge?.updateSocksPort(port)
+        if (TunnelStateHolder.metrics.value.status == TunnelStatus.CONNECTED && tunInterface == null) {
+            serviceScope.launch { establishVpnInterfaceIfReady() }
         }
     }
 
@@ -506,7 +608,8 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
         TunnelStateHolder.setStatus(TunnelStatus.CONNECTED)
         val region = TunnelStateHolder.metrics.value.activeRegion.ifBlank { "AUTO" }
         TunnelStateHolder.addLog("VPN", "Connected! Tunnel active ($region)")
-        establishVpnInterfaceIfReady()
+        serviceScope.launch { establishVpnInterfaceIfReady() }
+        startBandwidthSampler()
         updateNotification(
             title = "PulseVPN • Connected (${PsiphonConstants.regionName(region)})",
             text = "Protected • Ready for high-speed browsing",
@@ -515,14 +618,15 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
 
     override fun onConnectedServerRegion(region: String) {
         val current = TunnelStateHolder.metrics.value
-        val displayLabel = if (current.activeServerLabel.contains("#")) {
+        val displayLabel = if (activeSettings.pinnedServerId.isNotBlank() && current.activeServerLabel.contains("#")) {
             current.activeServerLabel
         } else {
             val regionName = PsiphonConstants.regionName(region)
-            val app = application as? PulseVpnApp
-            val match = app?.container?.serverRepository?.servers?.value
-                ?.firstOrNull { it.region.equals(region, true) && it.online && !it.hasUsernameBug }
-            if (match != null) "$regionName #${match.entryIndex + 1}" else regionName
+            if (activeSettings.tunnelPoolSize > 1) {
+                "Auto • $regionName (${activeSettings.tunnelPoolSize}x)"
+            } else {
+                "Auto • $regionName"
+            }
         }
         TunnelStateHolder.updateServerInfo(activeRegion = region, activeServerLabel = displayLabel)
         TunnelStateHolder.addLog("REGION", "Connected server region: $displayLabel")
@@ -542,19 +646,7 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
 
     override fun onBytesTransferred(sent: Long, received: Long) {
         TunnelStateHolder.recordBytesTransferred(sent, received)
-        val now = System.currentTimeMillis()
-        if (now - lastNotificationUpdateMs >= 1500L && TunnelStateHolder.metrics.value.status == TunnelStatus.CONNECTED) {
-            lastNotificationUpdateMs = now
-            val m = TunnelStateHolder.metrics.value
-            val region = m.activeRegion.ifBlank { "AUTO" }
-            val downStr = formatRate(m.downBytesPerSec)
-            val upStr = formatRate(m.upBytesPerSec)
-            val poolLabel = if (m.activeTunnelCount > 0) " • ${m.activeTunnelCount}/${m.targetTunnelCount}T" else ""
-            updateNotification(
-                title = "PulseVPN • ${PsiphonConstants.regionFlag(region)} ${PsiphonConstants.regionName(region)}",
-                text = "↓ $downStr  •  ↑ $upStr$poolLabel",
-            )
-        }
+        refreshBandwidthNotification(force = false)
     }
 
     override fun onStartedWaitingForNetworkConnectivity() {
@@ -567,9 +659,15 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
     }
 
     override fun onExiting() {
-        if (isRunning.get()) {
-            TunnelStateHolder.setStatus(TunnelStatus.DISCONNECTED)
-            isRunning.set(false)
+        TunnelStateHolder.addLog("CORE", "Tunnel core exited")
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                if (isRunning.get()) {
+                    stopTunnelInternal(updateStatusToDisconnected = true)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
         }
     }
 
@@ -633,8 +731,8 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
     private fun formatRate(bytesPerSec: Long): String {
         val mbps = (bytesPerSec * 8.0) / 1_000_000.0
         return when {
-            mbps >= 1.0 -> String.format("%.1f Mbps", mbps)
-            bytesPerSec >= 1024L -> String.format("%.0f KB/s", bytesPerSec / 1024.0)
+            mbps >= 1.0 -> String.format(Locale.US, "%.1f Mbps", mbps)
+            bytesPerSec >= 1024L -> String.format(Locale.US, "%.0f KB/s", bytesPerSec / 1024.0)
             else -> "$bytesPerSec B/s"
         }
     }

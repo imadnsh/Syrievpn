@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class ServerFilter(val label: String) {
     ALL("All"),
@@ -156,13 +157,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val top = results.first()
                     TunnelStateHolder.addLog(
                         "AIR",
-                        "Best gaming node: ${top.region} ${top.ip} (avg=${String.format("%.1f", top.avgMs)}ms, jitter=${String.format("%.1f", top.jitterMs)}ms, loss=${top.lossCount}/5)",
+                        "Best gaming node: ${top.region} ${top.ip} (avg=${String.format(Locale.US, "%.1f", top.avgMs)}ms, jitter=${String.format(Locale.US, "%.1f", top.jitterMs)}ms, loss=${top.lossCount}/5)",
                     )
                 }
             } finally {
                 isRunningAir.value = false
             }
         }
+    }
+
+    private fun restartVpnIfActive() {
+        val status = TunnelStateHolder.metrics.value.status
+        if (status == TunnelStatus.CONNECTED ||
+            status == TunnelStatus.CONNECTING ||
+            status == TunnelStatus.RECONNECTING
+        ) {
+            PulseVpnService.sendRestart(getApplication())
+        }
+    }
+
+    fun onTunnelConfigFinished() {
+        restartVpnIfActive()
     }
 
     fun boostGame(game: GameProfile, regionOverride: String? = null) {
@@ -174,10 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "GAME",
                 "Boost preset applied for ${game.name}: Single-IP 1x + Zero-Leak UDP OFF + MTU ${game.recommendedMtu} + Region $targetRegion",
             )
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 
@@ -191,33 +203,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setSelectedRegion(regionCode)
             settingsRepo.clearActiveGame()
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                stopVpn()
-            }
+            restartVpnIfActive()
         }
     }
 
     fun selectServerNode(node: ServerNode) {
         viewModelScope.launch {
             settingsRepo.setPinnedServer(node.id, node.region)
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 
     fun setProtocolMode(mode: ProtocolMode) {
-        viewModelScope.launch { settingsRepo.setProtocolMode(mode) }
+        viewModelScope.launch {
+            settingsRepo.setProtocolMode(mode)
+            restartVpnIfActive()
+        }
     }
 
     fun setSpeedProfile(profile: SpeedProfile) {
-        viewModelScope.launch { settingsRepo.setSpeedProfile(profile) }
+        viewModelScope.launch {
+            settingsRepo.setSpeedProfile(profile)
+            restartVpnIfActive()
+        }
     }
 
     fun setDnsProvider(provider: DnsProvider) {
-        viewModelScope.launch { settingsRepo.setDnsProvider(provider) }
+        viewModelScope.launch {
+            settingsRepo.setDnsProvider(provider)
+            restartVpnIfActive()
+        }
     }
 
     fun setWorkerPoolSize(size: Int) {
@@ -238,47 +253,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "LB",
                 "Load Balance mode set to ${mode.displayName} (${mode.tunnelCount}x tunnels, ${mode.recommendedWorkers}x workers)",
             )
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 
     fun setLoadBalanceFailover(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setLoadBalanceFailover(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setLoadBalanceFailover(enabled)
+            restartVpnIfActive()
+        }
     }
 
     fun setMtu(mtu: Int) {
-        viewModelScope.launch { settingsRepo.setMtu(mtu) }
+        viewModelScope.launch {
+            settingsRepo.setMtu(mtu)
+            restartVpnIfActive()
+        }
     }
 
     fun setEnableDnsCache(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setEnableDnsCache(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setEnableDnsCache(enabled)
+            restartVpnIfActive()
+        }
     }
 
     fun setGameUdpDirectRelay(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setGameUdpDirectRelay(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setGameUdpDirectRelay(enabled)
+            restartVpnIfActive()
+        }
     }
 
     fun setSplitTunnelMode(mode: SplitTunnelMode) {
-        viewModelScope.launch { settingsRepo.setSplitTunnelMode(mode) }
+        viewModelScope.launch {
+            settingsRepo.setSplitTunnelMode(mode)
+            restartVpnIfActive()
+        }
     }
 
     fun toggleGamePackage(pkg: String) {
-        viewModelScope.launch { settingsRepo.toggleGamePackage(pkg) }
+        viewModelScope.launch {
+            val prevMode = settingsRepo.currentSettings().splitTunnelMode
+            settingsRepo.toggleGamePackage(pkg)
+            if (prevMode != SplitTunnelMode.FULL_DEVICE) {
+                restartVpnIfActive()
+            }
+        }
     }
 
     fun setOnlyCleanEntries(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setOnlyCleanEntries(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setOnlyCleanEntries(enabled)
+            restartVpnIfActive()
+        }
     }
 
     fun setHttpProxyAssist(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setHttpProxyAssist(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setHttpProxyAssist(enabled)
+            restartVpnIfActive()
+        }
     }
 
     fun setAutoReconnect(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setAutoReconnect(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setAutoReconnect(enabled)
+            restartVpnIfActive()
+        }
     }
 
     fun setFullProtectionEnabled(enabled: Boolean) {
@@ -288,10 +330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "SHIELD",
                 if (enabled) "Full Protection ON (FLAG_SECURE + hardware watchdog + zero-leak lock)" else "Full Protection OFF",
             )
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 
@@ -302,10 +341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "ADBLOCK",
                 if (enabled) "Stealth Ad Blocker ON (low-detection DNS filter)" else "Stealth Ad Blocker OFF",
             )
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 
@@ -316,10 +352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "SIM",
                 if (enabled) "SIM & Carrier Shield ON (carrier-tracker DNS filter + cellular bypass lock)" else "SIM & Carrier Shield OFF",
             )
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 
@@ -330,10 +363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "AUTO",
                 "Smart Auto enabled: Nearest EU + Direct QUIC/OSSH + 2x pool + MTU 1320 + DisableCompression + 1MB Window",
             )
-            val status = TunnelStateHolder.metrics.value.status
-            if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {
-                PulseVpnService.sendDisconnect(getApplication())
-            }
+            restartVpnIfActive()
         }
     }
 

@@ -20,7 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddToHomeScreen
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
@@ -72,7 +72,9 @@ fun SettingsScreen(
     onSelectProtocol: (ProtocolMode) -> Unit,
     onSelectDns: (DnsProvider) -> Unit,
     onWorkerPoolChange: (Int) -> Unit,
+    onWorkerPoolChangeFinished: () -> Unit = {},
     onTunnelPoolChange: (Int) -> Unit,
+    onTunnelPoolChangeFinished: () -> Unit = {},
     onSelectLoadBalanceMode: (LoadBalanceMode) -> Unit = {},
     onToggleLoadBalanceFailover: (Boolean) -> Unit = {},
     onSelectMtu: (Int) -> Unit,
@@ -194,7 +196,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f).padding(end = 10.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AddToHomeScreen,
+                            imageVector = Icons.AutoMirrored.Rounded.AddToHomeScreen,
                             contentDescription = null,
                             tint = PulseCyan,
                             modifier = Modifier.size(24.dp),
@@ -538,6 +540,7 @@ fun SettingsScreen(
                     Slider(
                         value = s.tunnelPoolSize.toFloat(),
                         onValueChange = { onTunnelPoolChange(it.roundToInt()) },
+                        onValueChangeFinished = onTunnelPoolChangeFinished,
                         valueRange = 1f..8f,
                         steps = 6,
                         colors = SliderDefaults.colors(
@@ -645,6 +648,7 @@ fun SettingsScreen(
                     Slider(
                         value = s.workerPoolSize.toFloat(),
                         onValueChange = { onWorkerPoolChange(it.roundToInt()) },
+                        onValueChangeFinished = onWorkerPoolChangeFinished,
                         valueRange = 4f..16f,
                         steps = 11,
                         colors = SliderDefaults.colors(

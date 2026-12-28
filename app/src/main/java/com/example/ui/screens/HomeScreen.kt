@@ -103,13 +103,20 @@ fun HomeScreen(
         state.settings.selectedRegion.isNotBlank() -> state.settings.selectedRegion
         else -> ""
     }
-    val selectedRegionBestMs = remember(displayRegionCode, state.regions, pinnedNode) {
-        pinnedNode?.latencyMs
-            ?: if (displayRegionCode.isNotBlank()) {
-                state.regions.firstOrNull { it.code.equals(displayRegionCode, true) }?.bestLatencyMs ?: -1
-            } else {
-                state.servers.filter { it.online && !it.hasUsernameBug && it.latencyMs > 0 }.minOfOrNull { it.latencyMs } ?: -1
+    val selectedRegionBestMs = remember(displayRegionCode, pinnedNode, state.servers) {
+        when {
+            pinnedNode != null -> pinnedNode.latencyMs.takeIf { it > 0 } ?: -1
+            displayRegionCode.isNotBlank() -> {
+                state.servers
+                    .filter { it.region.equals(displayRegionCode, true) && it.online && !it.hasUsernameBug && it.probed && it.latencyMs > 0 }
+                    .minOfOrNull { it.latencyMs } ?: -1
             }
+            else -> {
+                state.servers
+                    .filter { it.online && !it.hasUsernameBug && it.probed && it.latencyMs > 0 }
+                    .minOfOrNull { it.latencyMs } ?: -1
+            }
+        }
     }
 
     Box(
@@ -375,6 +382,9 @@ fun HomeScreen(
                             Text(
                                 text = if (pinnedNode != null) {
                                     "${pinnedNode.ip} • Tap to switch"
+                                } else if (metrics.status == TunnelStatus.CONNECTED && displayRegionCode.isNotBlank()) {
+                                    val cnt = state.regions.firstOrNull { it.code.equals(displayRegionCode, true) }?.onlineCount ?: 0
+                                    "Connected • ${state.settings.tunnelPoolSize}x pool ($cnt nodes)"
                                 } else if (displayRegionCode.isBlank()) {
                                     "Auto-picks fastest of ${state.cleanOnlineServers} clean servers"
                                 } else {
