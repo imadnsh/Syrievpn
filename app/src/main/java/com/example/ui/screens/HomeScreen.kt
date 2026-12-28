@@ -229,7 +229,7 @@ fun HomeScreen(
                         state.settings.splitTunnelMode == com.example.data.SplitTunnelMode.SELECTED_GAMES_ONLY ->
                             "GAMES ONLY • Other apps bypass VPN (tap for Auto)"
                         state.settings.isSmartAuto ->
-                            "ZERO-LEAK AUTO • Anti-DPI • MTU 1320 • IPv6/QUIC sealed"
+                            "TURBO ZERO-LEAK • 4x Pool • MTU 1380 • Low Jitter"
                         else ->
                             "Custom mode • Tap to restore Smart Auto"
                     },

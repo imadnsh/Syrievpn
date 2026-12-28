@@ -48,7 +48,7 @@ class VpnSettingsRepository(private val context: Context) {
 
         val profile = prefs[Keys.SPEED_PROFILE]?.let { name ->
             runCatching { SpeedProfile.valueOf(name) }.getOrNull()
-        } ?: SpeedProfile.BALANCED
+        } ?: SpeedProfile.MAX_THROUGHPUT
 
         val dns = prefs[Keys.DNS_PROVIDER]?.let { name ->
             runCatching { DnsProvider.valueOf(name) }.getOrNull()
@@ -74,11 +74,11 @@ class VpnSettingsRepository(private val context: Context) {
             protocolMode = proto,
             speedProfile = profile,
             dnsProvider = dns,
-            workerPoolSize = (prefs[Keys.WORKER_POOL_SIZE] ?: 12).coerceIn(4, 16),
+            workerPoolSize = (prefs[Keys.WORKER_POOL_SIZE] ?: 14).coerceIn(4, 16),
             tunnelPoolSize = poolSize,
             loadBalanceMode = lbMode,
             loadBalanceFailover = prefs[Keys.LOAD_BALANCE_FAILOVER] ?: true,
-            mtu = (prefs[Keys.MTU] ?: 1320).coerceIn(1280, 1500),
+            mtu = (prefs[Keys.MTU] ?: 1380).coerceIn(1280, 1500),
             enableDnsCache = prefs[Keys.ENABLE_DNS_CACHE] ?: true,
             gameUdpDirectRelay = prefs[Keys.GAME_UDP_DIRECT_RELAY] ?: false,
             splitTunnelMode = splitMode,
@@ -188,7 +188,7 @@ class VpnSettingsRepository(private val context: Context) {
             prefs[Keys.WORKER_POOL_SIZE] = 10
             prefs[Keys.TUNNEL_POOL_SIZE] = 1
             prefs[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.SINGLE.name
-            prefs[Keys.MTU] = game.recommendedMtu.coerceIn(1280, 1500)
+            prefs[Keys.MTU] = game.recommendedMtu.coerceIn(1320, 1500)
             prefs[Keys.ENABLE_DNS_CACHE] = true
             // Disable direct UDP bypass for geo-blocked games (especially Wild Rift) so real
             // Syrian IP is NEVER leaked to game matchmaking/gateway servers.
@@ -233,24 +233,23 @@ class VpnSettingsRepository(private val context: Context) {
     }
 
     /**
-     * One-tap Syria & Gaming Smart Auto preset:
-     * - Auto region (races clean online pool; EU hubs nearest to Syria win first)
-     * - AUTO_TURBO (races QUICv1, OSSH, TLS, SSH, Meek with Indistinguishable TLS)
-     * - 2x multipath pool + 12x connect workers + MTU 1320 (Syria Telecom/Syriatel/MTN safe)
-     * - Ordered FIFO DSCP EF UDP + DNS Cache + Quad9/Cloudflare/Google fallback
+     * One-tap Syria Speed-First Smart Auto preset:
+     * - Auto region (races clean online pool; nearby EU hubs win naturally)
+     * - AUTO_TURBO + MAX_THROUGHPUT + 4x multipath pool + 14x connect workers + MTU 1380
+     * - Ordered FIFO TCP + 1MB Window Scaling + IPv6 fail-fast + DNS Cache
      */
     suspend fun applySyriaSmartAuto() {
         context.vpnPrefsDataStore.edit { prefs ->
             prefs[Keys.SELECTED_REGION] = ""
             prefs[Keys.PINNED_SERVER_ID] = ""
             prefs[Keys.PROTOCOL_MODE] = ProtocolMode.AUTO_TURBO.name
-            prefs[Keys.SPEED_PROFILE] = SpeedProfile.BALANCED.name
+            prefs[Keys.SPEED_PROFILE] = SpeedProfile.MAX_THROUGHPUT.name
             prefs[Keys.DNS_PROVIDER] = DnsProvider.CLOUDFLARE.name
-            prefs[Keys.WORKER_POOL_SIZE] = 12
-            prefs[Keys.TUNNEL_POOL_SIZE] = 2
-            prefs[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.BALANCED.name
+            prefs[Keys.WORKER_POOL_SIZE] = 14
+            prefs[Keys.TUNNEL_POOL_SIZE] = 4
+            prefs[Keys.LOAD_BALANCE_MODE] = LoadBalanceMode.SPREAD.name
             prefs[Keys.LOAD_BALANCE_FAILOVER] = true
-            prefs[Keys.MTU] = 1320
+            prefs[Keys.MTU] = 1380
             prefs[Keys.ENABLE_DNS_CACHE] = true
             prefs[Keys.GAME_UDP_DIRECT_RELAY] = false
             prefs[Keys.ACTIVE_GAME_NAME] = ""

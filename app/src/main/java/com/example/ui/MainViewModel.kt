@@ -168,10 +168,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun boostGame(game: GameProfile, regionOverride: String? = null) {
         viewModelScope.launch {
             val targetRegion = regionOverride?.takeIf { it.isNotBlank() } ?: game.recommendedRegion
-            val best = TunnelStateHolder.airResults.value.firstOrNull {
-                it.region.equals(targetRegion, true)
-            }
-            settingsRepo.applyGameBoostPreset(game, best?.serverId, targetRegion)
+            // Keep pinnedServerId null so Psiphon can rotate freely if Riot WAF blocks one exit IP
+            settingsRepo.applyGameBoostPreset(game, bestServerId = null, bestRegion = targetRegion)
             TunnelStateHolder.addLog(
                 "GAME",
                 "Boost preset applied for ${game.name}: Single-IP 1x + Zero-Leak UDP OFF + MTU ${game.recommendedMtu} + Region $targetRegion",
@@ -330,7 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.applySyriaSmartAuto()
             TunnelStateHolder.addLog(
                 "AUTO",
-                "Smart Auto enabled: Anti-DPI AUTO_TURBO + 2x pool + MTU 1320 + Ordered DSCP EF Game UDP + DNS Cache",
+                "Speed-First Smart Auto enabled: AUTO_TURBO + 4x pool (14x workers) + MTU 1380 + 1MB Window Scaling + IPv6 Fail-Fast",
             )
             val status = TunnelStateHolder.metrics.value.status
             if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {

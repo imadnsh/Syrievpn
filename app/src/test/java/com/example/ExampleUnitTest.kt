@@ -119,9 +119,11 @@ class ExampleUnitTest {
         assertTrue(defaults.isSmartAuto)
         assertEquals("", defaults.selectedRegion)
         assertEquals(com.example.data.ProtocolMode.AUTO_TURBO, defaults.protocolMode)
-        assertEquals(1320, defaults.mtu)
-        assertEquals(2, defaults.tunnelPoolSize)
-        assertEquals(12, defaults.workerPoolSize)
+        assertEquals(com.example.data.SpeedProfile.MAX_THROUGHPUT, defaults.speedProfile)
+        assertEquals(1380, defaults.mtu)
+        assertEquals(4, defaults.tunnelPoolSize)
+        assertEquals(14, defaults.workerPoolSize)
+        assertEquals(com.example.data.LoadBalanceMode.SPREAD, defaults.loadBalanceMode)
         assertFalse(defaults.gameUdpDirectRelay)
         assertTrue(defaults.enableDnsCache)
         assertTrue(defaults.onlyCleanEntries)
@@ -389,5 +391,25 @@ class ExampleUnitTest {
             com.example.vpn.QuickTileClickAction.IGNORE,
             com.example.vpn.QuickTilePolicy.actionForClick(com.example.data.TunnelStatus.STOPPING),
         )
+    }
+
+    @Test
+    fun tunBridge_handlesSeqWrapAndWindowScaleOptionParsing() {
+        assertEquals(0, com.example.vpn.TunToSocksBridge.seqDiff(100L, 100L))
+        assertEquals(32, com.example.vpn.TunToSocksBridge.seqDiff(0x00000010L, 0xFFFFFFF0L))
+        assertEquals(-32, com.example.vpn.TunToSocksBridge.seqDiff(0xFFFFFFF0L, 0x00000010L))
+
+        val synWithWs = byteArrayOf(
+            0x02, 0x04, 0x05, 0xB4.toByte(), // MSS = 1460
+            0x01,                             // NOP
+            0x03, 0x03, 0x07,                 // Window Scale = 7
+        )
+        assertTrue(com.example.vpn.TunToSocksBridge.hasTcpWindowScaleOption(synWithWs, 0, synWithWs.size))
+
+        val synWithoutWs = byteArrayOf(
+            0x02, 0x04, 0x05, 0xB4.toByte(), // MSS only
+            0x00,                             // EOL
+        )
+        assertFalse(com.example.vpn.TunToSocksBridge.hasTcpWindowScaleOption(synWithoutWs, 0, synWithoutWs.size))
     }
 }
