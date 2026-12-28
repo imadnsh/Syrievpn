@@ -1,0 +1,282 @@
+package com.example.data
+
+enum class TunnelStatus {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    STOPPING,
+    ERROR,
+}
+
+enum class ProtocolMode(
+    val displayName: String,
+    val badge: String,
+    val description: String,
+    val protocols: List<String>,
+) {
+    AUTO_TURBO(
+        displayName = "Auto Turbo",
+        badge = "AUTO",
+        description = "Races QUIC, OSSH, TLS & SSH in parallel for fastest throughput",
+        protocols = emptyList(),
+    ),
+    QUIC_UDP(
+        displayName = "QUIC / UDP",
+        badge = "QUIC",
+        description = "IETF QUIC over UDP — lowest latency and fastest browsing",
+        protocols = listOf("QUICv1", "QUIC"),
+    ),
+    OSSH_FAST(
+        displayName = "OSSH Fast",
+        badge = "OSSH",
+        description = "Obfuscated SSH stream — strong balance of speed & stealth",
+        protocols = listOf("OSSH"),
+    ),
+    TLS_STEALTH(
+        displayName = "TLS Stealth",
+        badge = "TLS",
+        description = "HTTPS port 443 wrapped tunnel for restricted networks",
+        protocols = listOf("TLS"),
+    ),
+    SSH_DIRECT(
+        displayName = "SSH Direct",
+        badge = "SSH",
+        description = "Direct port 22 SSH tunnel — minimal framing overhead",
+        protocols = listOf("SSH"),
+    ),
+    MEEK_BYPASS(
+        displayName = "Meek Bypass",
+        badge = "MEEK",
+        description = "HTTP/HTTPS Meek fallback when direct ports are blocked",
+        protocols = listOf(
+            "UNFRONTED-MEEK-HTTPS-PASSTHROUGH-v2",
+            "UNFRONTED-MEEK-SESSION-TICKET-PASSTHROUGH-v2",
+            "UNFRONTED-MEEK-HTTPS",
+            "UNFRONTED-MEEK",
+        ),
+    ),
+}
+
+enum class SpeedProfile(
+    val displayName: String,
+    val subtitle: String,
+    val latencyLambda: Double,
+    val defaultWorkers: Int,
+) {
+    MAX_THROUGHPUT(
+        displayName = "Max Speed",
+        subtitle = "Downloads & Uploads",
+        latencyLambda = 0.85,
+        defaultWorkers = 10,
+    ),
+    BALANCED(
+        displayName = "Balanced",
+        subtitle = "Daily Browsing",
+        latencyLambda = 0.4,
+        defaultWorkers = 8,
+    ),
+    LOW_LATENCY(
+        displayName = "Low Ping",
+        subtitle = "Gaming & Calls",
+        latencyLambda = 0.1,
+        defaultWorkers = 6,
+    ),
+}
+
+enum class DnsProvider(
+    val displayName: String,
+    val primaryIp: String,
+    val secondaryIp: String,
+) {
+    CLOUDFLARE("Cloudflare", "1.1.1.1", "1.0.0.1"),
+    GOOGLE("Google", "8.8.8.8", "8.8.4.4"),
+    QUAD9("Quad9", "9.9.9.9", "149.112.112.112"),
+}
+
+data class ServerNode(
+    val id: String,
+    val ip: String,
+    val region: String,
+    val sshPort: Int,
+    val osshPort: Int,
+    val tlsPort: Int,
+    val quicPort: Int,
+    val meekPort: Int,
+    val shadowsocksPort: Int,
+    val capabilities: List<String>,
+    val sshOpen: Boolean,
+    val osshOpen: Boolean,
+    val tlsOpen: Boolean,
+    val meekOpen: Boolean,
+    val online: Boolean,
+    val latencyMs: Int,
+    val sshBanner: String,
+    val hasUsernameBug: Boolean,
+    val entryIndex: Int,
+    val probed: Boolean = false,
+) {
+    val supportsQuic: Boolean
+        get() = capabilities.any { it.contains("QUIC", ignoreCase = true) } || quicPort > 0
+    val supportsTls: Boolean
+        get() = capabilities.any { it == "TLS" } || tlsPort > 0
+    val supportsShadowsocks: Boolean
+        get() = capabilities.any { it == "SHADOWSOCKS" } || shadowsocksPort > 0
+    val supportsOssh: Boolean
+        get() = capabilities.any { it == "OSSH" } || osshPort > 0
+    val supportsMeek: Boolean
+        get() = capabilities.any { it.contains("MEEK", ignoreCase = true) } || meekPort > 0
+}
+
+data class RegionSummary(
+    val code: String,
+    val name: String,
+    val flag: String,
+    val totalCount: Int,
+    val onlineCount: Int,
+    val cleanOnlineCount: Int,
+    val bestLatencyMs: Int,
+)
+
+enum class SplitTunnelMode(
+    val displayName: String,
+    val subtitle: String,
+) {
+    FULL_DEVICE(
+        displayName = "Full Device",
+        subtitle = "All apps go through VPN",
+    ),
+    SELECTED_GAMES_ONLY(
+        displayName = "Games Only",
+        subtitle = "GearUP-style: only boosted games use tunnel",
+    ),
+    BYPASS_SELECTED(
+        displayName = "Bypass Selected",
+        subtitle = "Selected games bypass tunnel for direct ping",
+    ),
+}
+
+data class AirNodeResult(
+    val serverId: String,
+    val ip: String,
+    val region: String,
+    val avgMs: Double,
+    val jitterMs: Double,
+    val lossCount: Int,
+    val airScore: Double,
+) {
+    companion object {
+        fun computeScore(avgMs: Double, jitterMs: Double, lossCount: Int): Double =
+            avgMs + (jitterMs * 2.0) + (lossCount * 50.0)
+    }
+}
+
+data class VpnSettings(
+    val selectedRegion: String = "", // empty = Fastest Auto (races all clean nodes; nearby EU wins naturally)
+    val pinnedServerId: String = "", // empty = pool mode
+    val protocolMode: ProtocolMode = ProtocolMode.AUTO_TURBO,
+    val speedProfile: SpeedProfile = SpeedProfile.BALANCED,
+    val dnsProvider: DnsProvider = DnsProvider.CLOUDFLARE,
+    val workerPoolSize: Int = 12, // Fast parallel connect racing past blocked/throttled routes
+    val tunnelPoolSize: Int = 2, // Optimal 2x multipath for Syria ADSL/4G without upload bufferbloat
+    val mtu: Int = 1320, // Syria Telecom PPPoE & Syriatel/MTN 4G safe MTU (prevents fragmentation)
+    val enableDnsCache: Boolean = true,
+    val gameUdpDirectRelay: Boolean = true, // Ordered FIFO UDP-over-UDP (DSCP EF 0xB8) for PUBG Mobile & Wild Rift
+    val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.FULL_DEVICE,
+    val selectedGamePackages: Set<String> = emptySet(),
+    val activeGameName: String = "",
+    val onlyCleanEntries: Boolean = true,
+    val httpProxyAssist: Boolean = true,
+    val autoReconnect: Boolean = true,
+) {
+    val isSmartAuto: Boolean
+        get() = selectedRegion.isBlank() &&
+            pinnedServerId.isBlank() &&
+            protocolMode == ProtocolMode.AUTO_TURBO &&
+            mtu == 1320 &&
+            tunnelPoolSize == 2 &&
+            enableDnsCache &&
+            gameUdpDirectRelay &&
+            onlyCleanEntries &&
+            autoReconnect
+}
+
+data class SpeedSample(
+    val downBytesPerSec: Long,
+    val upBytesPerSec: Long,
+)
+
+data class TunnelMetrics(
+    val status: TunnelStatus = TunnelStatus.DISCONNECTED,
+    val activeRegion: String = "",
+    val activeServerIp: String = "",
+    val activeServerLabel: String = "",
+    val exitIp: String = "",
+    val clientRegion: String = "",
+    val localSocksPort: Int = 0,
+    val localHttpPort: Int = 0,
+    val bytesSent: Long = 0L,
+    val bytesReceived: Long = 0L,
+    val downBytesPerSec: Long = 0L,
+    val upBytesPerSec: Long = 0L,
+    val peakDownBytesPerSec: Long = 0L,
+    val peakUpBytesPerSec: Long = 0L,
+    val dnsCacheHits: Long = 0L,
+    val activeUdpFlows: Int = 0,
+    val connectedSinceMs: Long = 0L,
+    val activeProtocolLabel: String = "",
+    val errorMessage: String = "",
+    val availableRegions: List<String> = emptyList(),
+    val samples: List<SpeedSample> = emptyList(),
+)
+
+data class TunnelLogEntry(
+    val timestampMs: Long,
+    val tag: String,
+    val message: String,
+    val isError: Boolean = false,
+)
+
+enum class SpeedTestPhase {
+    IDLE,
+    PING,
+    DOWNLOAD,
+    UPLOAD,
+    DONE,
+    FAILED,
+}
+
+data class SpeedTestRecord(
+    val timestampMs: Long,
+    val viaVpn: Boolean,
+    val regionLabel: String,
+    val pingMs: Double,
+    val jitterMs: Double,
+    val downloadMbps: Double,
+    val uploadMbps: Double,
+    val exitIp: String,
+    val colo: String,
+)
+
+data class SpeedTestState(
+    val phase: SpeedTestPhase = SpeedTestPhase.IDLE,
+    val progress: Float = 0f,
+    val liveMbps: Double = 0.0,
+    val pingMs: Double = 0.0,
+    val jitterMs: Double = 0.0,
+    val downloadMbps: Double = 0.0,
+    val uploadMbps: Double = 0.0,
+    val exitIp: String = "",
+    val colo: String = "",
+    val viaVpn: Boolean = false,
+    val error: String = "",
+    val curvePoints: List<Float> = emptyList(),
+    val history: List<SpeedTestRecord> = emptyList(),
+)
+
+data class ProbeProgress(
+    val isProbing: Boolean = false,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val onlineFound: Int = 0,
+)

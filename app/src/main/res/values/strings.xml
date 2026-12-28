@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PulseVPN</string>
+    <string name="vpn_notification_channel_name">VPN Connection</string>
+    <string name="vpn_notification_channel_desc">Shows live tunnel status, server region, and throughput speeds</string>
+    <string name="vpn_status_disconnected">Disconnected</string>
+    <string name="vpn_status_connecting">Connecting</string>
+    <string name="vpn_status_connected">Connected</string>
+    <string name="vpn_status_reconnecting">Reconnecting</string>
+    <string name="vpn_status_stopping">Disconnecting</string>
+    <string name="vpn_status_error">Connection Error</string>
+    <string name="vpn_action_disconnect">Disconnect</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_games">Games</string>
+    <string name="nav_servers">Servers</string>
+    <string name="nav_speed">Speed</string>
+    <string name="nav_settings">Settings</string>
+    <string name="developer_name">عماد الدين النسمة</string>
+    <string name="developer_credit">تطوير: عماد الدين النسمة</string>
+    <string name="cd_power_button">Toggle VPN connection</string>
+    <string name="cd_selected_region">Selected region</string>
+    <string name="cd_refresh_servers">Probe all servers</string>
+    <string name="cd_search_servers">Search servers</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_app_emblem">PulseVPN shield emblem</string>
+    <string name="cd_server_status">Server reachability status</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_open_speed">Open speed test</string>
+    <string name="cd_widget_status">VPN protection status</string>
+    <string name="widget_description">One-tap PulseVPN quick connect and live server status widget.</string>
+</resources>

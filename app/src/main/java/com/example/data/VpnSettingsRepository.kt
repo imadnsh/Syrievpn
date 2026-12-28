@@ -1,0 +1,211 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.vpnPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "pulsevpn_settings")
+
+class VpnSettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val SELECTED_REGION = stringPreferencesKey("selected_region")
+        val PINNED_SERVER_ID = stringPreferencesKey("pinned_server_id")
+        val PROTOCOL_MODE = stringPreferencesKey("protocol_mode")
+        val SPEED_PROFILE = stringPreferencesKey("speed_profile")
+        val DNS_PROVIDER = stringPreferencesKey("dns_provider")
+        val WORKER_POOL_SIZE = intPreferencesKey("worker_pool_size")
+        val TUNNEL_POOL_SIZE = intPreferencesKey("tunnel_pool_size")
+        val MTU = intPreferencesKey("mtu")
+        val ENABLE_DNS_CACHE = booleanPreferencesKey("enable_dns_cache")
+        val GAME_UDP_DIRECT_RELAY = booleanPreferencesKey("game_udp_direct_relay")
+        val SPLIT_TUNNEL_MODE = stringPreferencesKey("split_tunnel_mode")
+        val SELECTED_GAME_PACKAGES = stringSetPreferencesKey("selected_game_packages")
+        val ACTIVE_GAME_NAME = stringPreferencesKey("active_game_name")
+        val ONLY_CLEAN_ENTRIES = booleanPreferencesKey("only_clean_entries")
+        val HTTP_PROXY_ASSIST = booleanPreferencesKey("http_proxy_assist")
+        val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
+    }
+
+    val settingsFlow: Flow<VpnSettings> = context.vpnPrefsDataStore.data.map { prefs ->
+        val proto = prefs[Keys.PROTOCOL_MODE]?.let { name ->
+            runCatching { ProtocolMode.valueOf(name) }.getOrNull()
+        } ?: ProtocolMode.AUTO_TURBO
+
+        val profile = prefs[Keys.SPEED_PROFILE]?.let { name ->
+            runCatching { SpeedProfile.valueOf(name) }.getOrNull()
+        } ?: SpeedProfile.BALANCED
+
+        val dns = prefs[Keys.DNS_PROVIDER]?.let { name ->
+            runCatching { DnsProvider.valueOf(name) }.getOrNull()
+        } ?: DnsProvider.CLOUDFLARE
+
+        val splitMode = prefs[Keys.SPLIT_TUNNEL_MODE]?.let { name ->
+            runCatching { SplitTunnelMode.valueOf(name) }.getOrNull()
+        } ?: SplitTunnelMode.FULL_DEVICE
+
+        val defaultPool = when (profile) {
+            SpeedProfile.MAX_THROUGHPUT -> 4
+            SpeedProfile.BALANCED -> 2
+            SpeedProfile.LOW_LATENCY -> 1
+        }
+
+        VpnSettings(
+            selectedRegion = prefs[Keys.SELECTED_REGION] ?: "",
+            pinnedServerId = prefs[Keys.PINNED_SERVER_ID] ?: "",
+            protocolMode = proto,
+            speedProfile = profile,
+            dnsProvider = dns,
+            workerPoolSize = (prefs[Keys.WORKER_POOL_SIZE] ?: 12).coerceIn(4, 16),
+            tunnelPoolSize = (prefs[Keys.TUNNEL_POOL_SIZE] ?: defaultPool).coerceIn(1, 4),
+            mtu = (prefs[Keys.MTU] ?: 1320).coerceIn(1280, 1500),
+            enableDnsCache = prefs[Keys.ENABLE_DNS_CACHE] ?: true,
+            gameUdpDirectRelay = prefs[Keys.GAME_UDP_DIRECT_RELAY] ?: true,
+            splitTunnelMode = splitMode,
+            selectedGamePackages = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet(),
+            activeGameName = prefs[Keys.ACTIVE_GAME_NAME] ?: "",
+            onlyCleanEntries = prefs[Keys.ONLY_CLEAN_ENTRIES] ?: true,
+            httpProxyAssist = prefs[Keys.HTTP_PROXY_ASSIST] ?: true,
+            autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
+        )
+    }
+
+    suspend fun currentSettings(): VpnSettings = settingsFlow.first()
+
+    suspend fun setSelectedRegion(code: String) {
+        context.vpnPrefsDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_REGION] = code
+            prefs[Keys.PINNED_SERVER_ID] = ""
+        }
+    }
+
+    suspend fun setPinnedServer(serverId: String, region: String) {
+        context.vpnPrefsDataStore.edit { prefs ->
+            prefs[Keys.PINNED_SERVER_ID] = serverId
+            prefs[Keys.SELECTED_REGION] = region
+        }
+    }
+
+    suspend fun setProtocolMode(mode: ProtocolMode) {
+        context.vpnPrefsDataStore.edit { it[Keys.PROTOCOL_MODE] = mode.name }
+    }
+
+    suspend fun setSpeedProfile(profile: SpeedProfile) {
+        context.vpnPrefsDataStore.edit {
+            it[Keys.SPEED_PROFILE] = profile.name
+            it[Keys.WORKER_POOL_SIZE] = profile.defaultWorkers
+            it[Keys.TUNNEL_POOL_SIZE] = when (profile) {
+                SpeedProfile.MAX_THROUGHPUT -> 4
+                SpeedProfile.BALANCED -> 2
+                SpeedProfile.LOW_LATENCY -> 1
+            }
+        }
+    }
+
+    suspend fun setDnsProvider(provider: DnsProvider) {
+        context.vpnPrefsDataStore.edit { it[Keys.DNS_PROVIDER] = provider.name }
+    }
+
+    suspend fun setWorkerPoolSize(size: Int) {
+        context.vpnPrefsDataStore.edit { it[Keys.WORKER_POOL_SIZE] = size.coerceIn(4, 16) }
+    }
+
+    suspend fun setTunnelPoolSize(size: Int) {
+        context.vpnPrefsDataStore.edit { it[Keys.TUNNEL_POOL_SIZE] = size.coerceIn(1, 4) }
+    }
+
+    suspend fun setMtu(mtu: Int) {
+        context.vpnPrefsDataStore.edit { it[Keys.MTU] = mtu.coerceIn(1280, 1500) }
+    }
+
+    suspend fun setEnableDnsCache(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.ENABLE_DNS_CACHE] = enabled }
+    }
+
+    suspend fun setGameUdpDirectRelay(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.GAME_UDP_DIRECT_RELAY] = enabled }
+    }
+
+    suspend fun setSplitTunnelMode(mode: SplitTunnelMode) {
+        context.vpnPrefsDataStore.edit { it[Keys.SPLIT_TUNNEL_MODE] = mode.name }
+    }
+
+    suspend fun toggleGamePackage(packageName: String) {
+        context.vpnPrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet()
+            prefs[Keys.SELECTED_GAME_PACKAGES] = if (packageName in current) current - packageName else current + packageName
+        }
+    }
+
+    suspend fun applyGameBoostPreset(game: GameProfile, bestServerId: String?, bestRegion: String) {
+        context.vpnPrefsDataStore.edit { prefs ->
+            prefs[Keys.PROTOCOL_MODE] = ProtocolMode.QUIC_UDP.name
+            prefs[Keys.SPEED_PROFILE] = SpeedProfile.LOW_LATENCY.name
+            prefs[Keys.WORKER_POOL_SIZE] = 12
+            prefs[Keys.TUNNEL_POOL_SIZE] = 1 // Lowest jitter single path for gaming!
+            prefs[Keys.MTU] = game.recommendedMtu.coerceIn(1280, 1500)
+            prefs[Keys.ENABLE_DNS_CACHE] = true
+            prefs[Keys.GAME_UDP_DIRECT_RELAY] = true
+            prefs[Keys.ACTIVE_GAME_NAME] = game.name
+            prefs[Keys.SELECTED_REGION] = bestRegion
+            prefs[Keys.PINNED_SERVER_ID] = bestServerId ?: ""
+            if (game.installedPackage != null) {
+                prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.SELECTED_GAMES_ONLY.name
+                val current = prefs[Keys.SELECTED_GAME_PACKAGES] ?: emptySet()
+                prefs[Keys.SELECTED_GAME_PACKAGES] = current + game.installedPackage
+            }
+        }
+    }
+
+    suspend fun clearActiveGame() {
+        context.vpnPrefsDataStore.edit { it[Keys.ACTIVE_GAME_NAME] = "" }
+    }
+
+    suspend fun setOnlyCleanEntries(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.ONLY_CLEAN_ENTRIES] = enabled }
+    }
+
+    suspend fun setHttpProxyAssist(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.HTTP_PROXY_ASSIST] = enabled }
+    }
+
+    suspend fun setAutoReconnect(enabled: Boolean) {
+        context.vpnPrefsDataStore.edit { it[Keys.AUTO_RECONNECT] = enabled }
+    }
+
+    /**
+     * One-tap Syria & Gaming Smart Auto preset:
+     * - Auto region (races clean online pool; EU hubs nearest to Syria win first)
+     * - AUTO_TURBO (races QUICv1, OSSH, TLS, SSH, Meek with Indistinguishable TLS)
+     * - 2x multipath pool + 12x connect workers + MTU 1320 (Syria Telecom/Syriatel/MTN safe)
+     * - Ordered FIFO DSCP EF UDP + DNS Cache + Quad9/Cloudflare/Google fallback
+     */
+    suspend fun applySyriaSmartAuto() {
+        context.vpnPrefsDataStore.edit { prefs ->
+            prefs[Keys.SELECTED_REGION] = ""
+            prefs[Keys.PINNED_SERVER_ID] = ""
+            prefs[Keys.PROTOCOL_MODE] = ProtocolMode.AUTO_TURBO.name
+            prefs[Keys.SPEED_PROFILE] = SpeedProfile.BALANCED.name
+            prefs[Keys.DNS_PROVIDER] = DnsProvider.CLOUDFLARE.name
+            prefs[Keys.WORKER_POOL_SIZE] = 12
+            prefs[Keys.TUNNEL_POOL_SIZE] = 2
+            prefs[Keys.MTU] = 1320
+            prefs[Keys.ENABLE_DNS_CACHE] = true
+            prefs[Keys.GAME_UDP_DIRECT_RELAY] = true
+            prefs[Keys.SPLIT_TUNNEL_MODE] = SplitTunnelMode.FULL_DEVICE.name
+            prefs[Keys.ACTIVE_GAME_NAME] = ""
+            prefs[Keys.ONLY_CLEAN_ENTRIES] = true
+            prefs[Keys.HTTP_PROXY_ASSIST] = true
+            prefs[Keys.AUTO_RECONNECT] = true
+        }
+    }
+}

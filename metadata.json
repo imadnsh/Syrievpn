@@ -1,0 +1,6 @@
+{
+  "name": "PulseVPN",
+  "description": "High-speed multi-protocol VPN powered by verified embedded server nodes with real-time diagnostics and speed tuning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
