@@ -1,1 +1,2 @@
-1fd62c05bf8297dde68861ae352033b7ed3dffc5703375c6a7de226875e3580e  release/plusevpn.apk
+493dead5a261a36a1d8d7f5fd33e632b683c46c1b2bfcc84e6f889d2a38b4a4c  release/plusevpn.apk
+c7681cb4126f981f48d9f0f4039763c56a4994484aff7b72aeb30ea54c61fae0  release/plusevpn-armv7.apk
