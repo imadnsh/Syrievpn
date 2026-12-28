@@ -125,14 +125,26 @@ class ServerRepository(private val context: Context) {
                     val cleanOk = !settings.onlyCleanEntries || !node.hasUsernameBug
                     regionOk && cleanOk
                 }
-                // Always keep online nodes first, sorted by fastest RTT; include offline as fallback only if pool is tiny
+                // Always keep online nodes first. If user already ran Probe from their phone,
+                // sort strictly by live measured RTT; otherwise prefer Syria-nearest EU hubs
+                // over distant UK/US nodes (since initialLatencyMs was measured from London).
                 val onlineFirst = base.filter { it.online }
-                    .sortedBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
+                    .sortedWith(
+                        compareBy<ServerNode>(
+                            { if (it.probed) 0 else regionDistanceTierForSyria(it.region) },
+                            { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE },
+                        ),
+                    )
                 when {
                     onlineFirst.isNotEmpty() -> onlineFirst
                     base.isNotEmpty() -> base
                     else -> current.filter { it.online }
-                        .sortedBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
+                        .sortedWith(
+                            compareBy<ServerNode>(
+                                { if (it.probed) 0 else regionDistanceTierForSyria(it.region) },
+                                { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE },
+                            ),
+                        )
                         .ifEmpty { current }
                 }
             }
@@ -293,6 +305,20 @@ class ServerRepository(private val context: Context) {
             }
         } catch (_: Exception) {
             ProbePortResult(false, -1, "")
+        }
+    }
+
+    companion object {
+        /**
+         * Geographic/routing tier from Damascus/Syria so unprobed connections prefer
+         * Mediterranean & Central EU hubs (75-105ms) over London (134ms+) or US/Asia (180-300ms).
+         */
+        internal fun regionDistanceTierForSyria(region: String): Int = when (region.uppercase()) {
+            "IT", "RS", "RO", "AT" -> 0
+            "DE", "CZ", "CH", "FR", "NL" -> 1
+            "ES", "PL", "BE", "DK" -> 2
+            "GB", "NO", "SE", "FI", "IE", "LT" -> 3
+            else -> 4 // US, CA, IN, SG, JP, AU, ID
         }
     }
 }

@@ -119,11 +119,11 @@ class ExampleUnitTest {
         assertTrue(defaults.isSmartAuto)
         assertEquals("", defaults.selectedRegion)
         assertEquals(com.example.data.ProtocolMode.AUTO_TURBO, defaults.protocolMode)
-        assertEquals(com.example.data.SpeedProfile.MAX_THROUGHPUT, defaults.speedProfile)
-        assertEquals(1380, defaults.mtu)
-        assertEquals(4, defaults.tunnelPoolSize)
-        assertEquals(14, defaults.workerPoolSize)
-        assertEquals(com.example.data.LoadBalanceMode.SPREAD, defaults.loadBalanceMode)
+        assertEquals(com.example.data.SpeedProfile.BALANCED, defaults.speedProfile)
+        assertEquals(1320, defaults.mtu)
+        assertEquals(2, defaults.tunnelPoolSize)
+        assertEquals(10, defaults.workerPoolSize)
+        assertEquals(com.example.data.LoadBalanceMode.BALANCED, defaults.loadBalanceMode)
         assertFalse(defaults.gameUdpDirectRelay)
         assertTrue(defaults.enableDnsCache)
         assertTrue(defaults.onlyCleanEntries)
@@ -174,7 +174,7 @@ class ExampleUnitTest {
         )
         assertEquals(1, single.tunnelPoolSize)
         assertEquals(4, single.workerPoolSize)
-        assertEquals(2000, single.serverAffinityGraceMs)
+        assertEquals(3000, single.serverAffinityGraceMs)
         assertEquals(1, single.maxConnectRetries)
 
         val spread = com.example.vpn.LoadBalancePolicy.computePsiphonPoolConfig(
@@ -183,7 +183,7 @@ class ExampleUnitTest {
         assertEquals(4, spread.tunnelPoolSize)
         assertEquals(8, spread.workerPoolSize) // raised to at least 2x tunnels
         assertEquals(16, spread.workerPoolMaxSize)
-        assertEquals(0, spread.serverAffinityGraceMs)
+        assertEquals(500, spread.serverAffinityGraceMs)
         assertEquals(2, spread.maxConnectRetries)
 
         val clampedNoFailover = com.example.vpn.LoadBalancePolicy.computePsiphonPoolConfig(
@@ -411,5 +411,17 @@ class ExampleUnitTest {
             0x00,                             // EOL
         )
         assertFalse(com.example.vpn.TunToSocksBridge.hasTcpWindowScaleOption(synWithoutWs, 0, synWithoutWs.size))
+    }
+
+    @Test
+    fun serverRepository_ranksSyriaNearestEuHubsBeforeUkAndUs() {
+        val itTier = com.example.data.ServerRepository.regionDistanceTierForSyria("IT")
+        val deTier = com.example.data.ServerRepository.regionDistanceTierForSyria("DE")
+        val gbTier = com.example.data.ServerRepository.regionDistanceTierForSyria("GB")
+        val usTier = com.example.data.ServerRepository.regionDistanceTierForSyria("US")
+
+        assertTrue(itTier < deTier)
+        assertTrue(deTier < gbTier)
+        assertTrue(gbTier < usTier)
     }
 }

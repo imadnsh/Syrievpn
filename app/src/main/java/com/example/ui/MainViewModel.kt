@@ -328,7 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.applySyriaSmartAuto()
             TunnelStateHolder.addLog(
                 "AUTO",
-                "Speed-First Smart Auto enabled: AUTO_TURBO + 4x pool (14x workers) + MTU 1380 + 1MB Window Scaling + IPv6 Fail-Fast",
+                "Smart Auto enabled: Nearest EU + Direct QUIC/OSSH + 2x pool + MTU 1320 + DisableCompression + 1MB Window",
             )
             val status = TunnelStateHolder.metrics.value.status
             if (status == TunnelStatus.CONNECTED || status == TunnelStatus.CONNECTING || status == TunnelStatus.RECONNECTING) {

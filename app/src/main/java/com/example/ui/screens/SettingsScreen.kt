@@ -139,7 +139,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Auto region • Max Speed 4x pool • MTU 1380 • 1MB Window • Low Jitter",
+                            text = "Nearest EU • Direct QUIC/OSSH • 2x pool • MTU 1320 • 1MB Window",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

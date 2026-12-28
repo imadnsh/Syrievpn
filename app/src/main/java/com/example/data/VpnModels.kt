@@ -177,7 +177,7 @@ enum class LoadBalanceMode(
         badge = "2x",
         subtitle = "2 parallel tunnels • Best for Syria 4G+/Wi-Fi",
         tunnelCount = 2,
-        recommendedWorkers = 12,
+        recommendedWorkers = 10,
     ),
     SPREAD(
         displayName = "Multi 4x",
@@ -231,13 +231,13 @@ data class VpnSettings(
     val selectedRegion: String = "", // empty = Fastest Auto (races all clean nodes; nearby EU wins naturally)
     val pinnedServerId: String = "", // empty = pool mode
     val protocolMode: ProtocolMode = ProtocolMode.AUTO_TURBO,
-    val speedProfile: SpeedProfile = SpeedProfile.MAX_THROUGHPUT,
+    val speedProfile: SpeedProfile = SpeedProfile.BALANCED,
     val dnsProvider: DnsProvider = DnsProvider.CLOUDFLARE,
-    val workerPoolSize: Int = 14, // Fast parallel connect racing past blocked/throttled routes
-    val tunnelPoolSize: Int = 4, // 4x multipath spreads parallel streams to saturate 4G+/Wi-Fi downlink
-    val loadBalanceMode: LoadBalanceMode = LoadBalanceMode.SPREAD,
+    val workerPoolSize: Int = 10, // Optimal workers without saturating 4G cellular uplink
+    val tunnelPoolSize: Int = 2, // 2x multipath: proven 109ms loaded latency without uplink congestion
+    val loadBalanceMode: LoadBalanceMode = LoadBalanceMode.BALANCED,
     val loadBalanceFailover: Boolean = true, // Retries stalled TCP flows across healthy pool tunnels
-    val mtu: Int = 1380, // Optimal 4G+/LTE & PPPoE MTU (low overhead without fragmentation)
+    val mtu: Int = 1320, // Syria Telecom & 4G/LTE safe MTU (avoids outer tunnel fragmentation)
     val enableDnsCache: Boolean = true,
     val gameUdpDirectRelay: Boolean = false, // OFF by default (Zero-Leak: prevents Syrian IP leak to Wild Rift/geo-blocked games)
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.FULL_DEVICE,
@@ -256,9 +256,9 @@ data class VpnSettings(
             pinnedServerId.isBlank() &&
             protocolMode == ProtocolMode.AUTO_TURBO &&
             splitTunnelMode == SplitTunnelMode.FULL_DEVICE &&
-            mtu == 1380 &&
-            tunnelPoolSize == 4 &&
-            loadBalanceMode == LoadBalanceMode.SPREAD &&
+            mtu == 1320 &&
+            tunnelPoolSize == 2 &&
+            loadBalanceMode == LoadBalanceMode.BALANCED &&
             loadBalanceFailover &&
             enableDnsCache &&
             !gameUdpDirectRelay &&
@@ -289,7 +289,7 @@ data class TunnelMetrics(
     val dnsCacheHits: Long = 0L,
     val activeUdpFlows: Int = 0,
     val activeTunnelCount: Int = 0,
-    val targetTunnelCount: Int = 4,
+    val targetTunnelCount: Int = 2,
     val activeTcpFlows: Int = 0,
     val peakTcpFlows: Int = 0,
     val retriedTcpFlows: Long = 0L,

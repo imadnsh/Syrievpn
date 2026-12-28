@@ -39,12 +39,11 @@ object LoadBalancePolicy {
             .coerceAtLeast(tunnels * 2)
             .coerceIn(MIN_WORKERS, MAX_WORKERS)
         val maxWorkers = maxOf(workers, 16)
-        // Zero affinity grace on 4x+ pools encourages psiphon-tunnel-core to spread across
-        // distinct servers instead of clinging to a single slow/throttled entry.
+        // Keep strong affinity to fast nearby EU servers on 1x/2x while still failing over cleanly.
         val affinityGraceMs = when {
-            tunnels >= 4 -> 0
-            tunnels >= 2 -> 500
-            else -> 2000
+            tunnels >= 4 -> 500
+            tunnels >= 2 -> 1500
+            else -> 3000
         }
         val maxRetries = when {
             !settings.loadBalanceFailover -> 0

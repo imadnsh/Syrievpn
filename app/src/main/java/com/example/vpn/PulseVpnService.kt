@@ -232,9 +232,13 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             put("ConnectionWorkerPoolMaxSize", poolConfig.workerPoolMaxSize)
             put("StaggerConnectionWorkersMilliseconds", poolConfig.staggerMs)
             put("EstablishTunnelServerAffinityGracePeriodMilliseconds", poolConfig.serverAffinityGraceMs)
-            put("InitialLimitTunnelProtocolsCandidateCount", poolConfig.workerPoolSize)
+            put(
+                "InitialLimitTunnelProtocolsCandidateCount",
+                if (settings.protocolMode == com.example.data.ProtocolMode.AUTO_TURBO) 4 else poolConfig.workerPoolSize,
+            )
             put("NetworkLatencyMultiplierLambda", settings.speedProfile.latencyLambda)
             put("DisablePeriodicSshKeepAlive", false)
+            put("DisableCompression", true)
             put("TunnelWholeDevice", 0)
             put("UseIndistinguishableTLS", true)
             put("LocalSocksProxyPort", 0)
@@ -254,7 +258,12 @@ class PulseVpnService : VpnService(), PsiphonTunnel.HostService {
             } else {
                 put("EgressRegion", "")
             }
-            val validRequested = settings.protocolMode.protocols.filter { it in VALID_TUNNEL_PROTOCOLS }
+            val requestedProtocols = if (settings.protocolMode == com.example.data.ProtocolMode.AUTO_TURBO) {
+                listOf("QUIC-OSSH", "OSSH", "TLS-OSSH", "SSH")
+            } else {
+                settings.protocolMode.protocols
+            }
+            val validRequested = requestedProtocols.filter { it in VALID_TUNNEL_PROTOCOLS }
             if (validRequested.isNotEmpty()) {
                 put("LimitTunnelProtocols", JSONArray(validRequested))
             }

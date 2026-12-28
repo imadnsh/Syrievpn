@@ -816,7 +816,7 @@ class TunToSocksBridge(
         }
 
         fun sendSynAck() {
-            mySeq = serverIsn
+            val expectedPostSynSeq = (serverIsn + 1L) and 0xFFFFFFFFL
             writeTcpPacketSlice(
                 srcIp = key.dstIp,
                 srcPort = key.dstPort,
@@ -832,7 +832,9 @@ class TunToSocksBridge(
                 includeMssOption = true,
                 includeWindowScale = clientSupportsWs,
             )
-            mySeq = (serverIsn + 1L) and 0xFFFFFFFFL
+            if (mySeq == serverIsn) {
+                mySeq = expectedPostSynSeq
+            }
         }
 
         private fun enqueueClientBytes(bytes: ByteArray) {
